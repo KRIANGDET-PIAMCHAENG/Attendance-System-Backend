@@ -40,10 +40,13 @@ type HolidayData struct {
 // 3. ฟังก์ชันบันทึกข้อมูลลง DB
 func (r *HolidayRepo) SyncHolidays(holidays []HolidayData) error {
 	for _, h := range holidays {
+		// 🚩 แก้: ON CONFLICT DO UPDATE แทน DO NOTHING — ถ้า BOT แก้ description/year ของวันหยุดที่เคย sync
+		// ไปแล้ว ให้อัปเดตตาม (เดิมค้างค่าเก่าตลอดไปเงียบๆ). ไม่ลบแถวที่ BOT ยกเลิกออกอัตโนมัติ (เสี่ยงเกินไป
+		// เพราะแยกไม่ออกว่าแถวไหนมาจาก BOT จริงๆ vs แอดมินเพิ่มเอง — ต้องลบด้วยมือถ้าจำเป็น)
 		sql := `
-			INSERT INTO company_holidays (holiday_date, description, year) 
-			VALUES ($1, $2, $3) 
-			ON CONFLICT (holiday_date) DO NOTHING
+			INSERT INTO company_holidays (holiday_date, description, year)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (holiday_date) DO UPDATE SET description = EXCLUDED.description, year = EXCLUDED.year
 		`
 		if err := r.db.Exec(sql, h.Date, h.Description, h.Year).Error; err != nil {
 			log.Println("Error inserting holiday:", err)
