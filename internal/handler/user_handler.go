@@ -435,6 +435,13 @@ func (h *UserHandler) DeleteRoleHandler(c *gin.Context) {
 		return
 	}
 
+	// 🚩 HR ห้ามลบ role_type admin/hr (เหมือนสร้าง/แก้)
+	roleType, _ := h.repo.GetRoleType(req.ID)
+	if restrictedRoleType(roleType) && !isAdminCaller(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only admin can delete admin/hr role type"})
+		return
+	}
+
 	// เรียก Repo เพื่อทำการลบ
 	err := h.repo.DeleteRole(req.ID)
 	if err != nil {

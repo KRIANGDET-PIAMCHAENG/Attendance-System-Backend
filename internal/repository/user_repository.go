@@ -664,6 +664,13 @@ func (r *UserRepo) UpdateRoleWithMembers(req UpdateRoleFullRequest) error {
 }
 
 // DeleteRole ลบ Role และเคลียร์ความสัมพันธ์ลูกน้องทั้งหมด (Transaction)
+// GetRoleType คืน role_type ของ role_id นั้น ใช้เช็คสิทธิ์ก่อนลบ (HR ห้ามลบ role_type admin/hr)
+func (r *UserRepo) GetRoleType(roleID string) (string, error) {
+	var roleType string
+	err := r.db.Table("role").Where("role_id = ?", roleID).Select("role_type").Scan(&roleType).Error
+	return roleType, err
+}
+
 func (r *UserRepo) DeleteRole(roleID string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		// 1. ลบความสัมพันธ์ในตาราง subordinate_manager_roles ก่อน
