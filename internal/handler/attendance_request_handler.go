@@ -80,7 +80,7 @@ func (h *AttendanceReqHandler) CreateTimeRequest(c *gin.Context) {
 		return
 	}
 
-	reqIDStr := fmt.Sprintf("REQ%011d", req.ID)
+	reqIDStr := fmt.Sprintf("REQ%012d", req.ID)
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "success",
@@ -100,7 +100,7 @@ func (h *AttendanceReqHandler) GetPendingRequests(c *gin.Context) {
 	var pendingList []map[string]interface{}
 	for _, r := range requests {
 		pendingList = append(pendingList, map[string]interface{}{
-			"id":         fmt.Sprintf("REQ%011d", r.ID), // เติมเลข 0 ให้ครบตาม Format REQ00000000012
+			"id":         fmt.Sprintf("REQ%012d", r.ID), // เติมเลข 0 ให้ครบตาม Format REQ00000000012
 			"date-start": r.DateFrom.Format(time.RFC3339),
 			"date-end":   r.DateTo.Format(time.RFC3339),
 		})
@@ -135,7 +135,7 @@ func (h *AttendanceReqHandler) GetRecentRequests(c *gin.Context) {
 	var recentList []map[string]interface{}
 	for _, r := range requests {
 		recentList = append(recentList, map[string]interface{}{
-			"id":         fmt.Sprintf("REQ%011d", r.ID),
+			"id":         fmt.Sprintf("REQ%012d", r.ID),
 			"date-start": r.DateFrom.Format(time.RFC3339),
 			"date-end":   r.DateTo.Format(time.RFC3339),
 			"status":   r.Status ,
