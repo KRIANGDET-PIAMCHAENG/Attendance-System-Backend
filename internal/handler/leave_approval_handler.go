@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -122,6 +123,10 @@ func (h *LeaveApprovalHandler) ApproveReject(c *gin.Context) {
 	// 🌟 บันทึกลง Database
 	err = h.repo.ApproveRejectRequest(managerID, reqID, status, reason, signaturePath)
 	if err != nil {
+		if errors.Is(err, repository.ErrNoPermission) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "You don't have permission to approve/reject this request"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

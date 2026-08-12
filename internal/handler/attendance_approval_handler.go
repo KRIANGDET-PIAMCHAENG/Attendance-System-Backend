@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -59,9 +60,13 @@ func (h *AttendanceApprovalHandler) GetDetail(c *gin.Context) {
 
     // 🌟 ส่ง baseURL ไปให้ Repo
     res, err := h.repo.GetRequestDetail(managerID, reqID, baseURL)
-    if err != nil { 
+    if err != nil {
+        if errors.Is(err, repository.ErrNoPermission) {
+            c.JSON(http.StatusForbidden, gin.H{"error": "You don't have permission to view this request"})
+            return
+        }
         c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-        return 
+        return
     }
     c.JSON(http.StatusOK, gin.H{"data": res})
 }
@@ -88,6 +93,10 @@ func (h *AttendanceApprovalHandler) ApproveReject(c *gin.Context) {
 
 	err = h.repo.ApproveRejectRequest(managerID, reqID, status, reason, signaturePath)
 	if err != nil {
+		if errors.Is(err, repository.ErrNoPermission) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "You don't have permission to approve/reject this request"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

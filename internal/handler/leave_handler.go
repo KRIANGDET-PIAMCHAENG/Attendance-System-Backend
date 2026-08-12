@@ -254,9 +254,9 @@ func (h *LeaveHandler) GetLeaveDetail(c *gin.Context) {
         loc = time.FixedZone("UTC+7", 7*60*60)
     }
 
-    // 🌟 ตรรกะเช็คสถานะ overdue (เช็คด้วยว่าอนุญาตให้ลาย้อนหลังไหม) ถูกต้องเป๊ะ!
+    // 🌟 ตรรกะเช็คสถานะ overdue (เช็คด้วยว่าอนุญาตให้ลาย้อนหลังไหม) — ใช้ helper กลาง repository.IsLeaveOverdue
     finalStatus := detail.Status
-    if finalStatus == "pending" && detail.DateFrom.Before(time.Now()) && !detail.AllowRetroactive {
+    if repository.IsLeaveOverdue(detail.Status, detail.DateFrom, detail.AllowRetroactive) {
         finalStatus = "overdue"
     }
 

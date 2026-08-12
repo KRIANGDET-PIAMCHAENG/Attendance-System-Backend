@@ -343,6 +343,21 @@ func (r *UserRepo) UpdateRole(req UpdateRoleRequest) error {
 // 1. Create User (Full Transaction: Users + Info + Role + Leave Balances)
 func (r *UserRepo) CreateUserFull(req CreateUserFullRequest) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		// 🚩 เช็คก่อนว่าเลขประจำตัวประชาชน (user_id) นี้มีอยู่แล้วหรือยัง — กันไม่ให้เจอ raw SQL
+		// error ("duplicate key... users_pkey") ตอนชนกับ PK constraint
+		var count int64
+		tx.Table("users").Where("user_id = ?", req.ID).Count(&count)
+		if count > 0 {
+			return ErrDuplicateUserID
+		}
+
+		// 🚩 เช็ค email ซ้ำด้วย — login หา user ด้วย email เป็นหลัก ถ้าซ้ำจะสุ่มได้คนละบัญชี
+		var emailCount int64
+		tx.Table("user_info").Where("LOWER(email) = LOWER(?)", req.Email).Count(&emailCount)
+		if emailCount > 0 {
+			return ErrDuplicateEmail
+		}
+
 		// A. Insert Users (Master)
 		if err := tx.Table("users").Create(map[string]interface{}{
 			"user_id":     req.ID,

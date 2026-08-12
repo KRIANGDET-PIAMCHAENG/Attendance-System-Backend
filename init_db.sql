@@ -50,7 +50,8 @@ CREATE TABLE public.attendance_approvals (
     approve_role character varying(100),
     status character varying(20) NOT NULL,
     reason text,
-    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
+    signature_path character varying(255)
 );
 
 
@@ -206,7 +207,8 @@ CREATE TABLE public.leave_approvals (
     approve_role character varying(100) NOT NULL,
     status character varying(20) NOT NULL,
     reason text,
-    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
+    signature_path character varying(255)
 );
 
 

@@ -33,6 +33,11 @@ func main() {
 		log.Fatal("❌ Error: DB_DSN is not set in .env")
 	}
 
+	// เช็ค JWT_SECRET ให้ครบตั้งแต่ตอน startup ด้วย (ห้ามมี fallback secret ฝังในซอร์ส)
+	if os.Getenv("JWT_SECRET") == "" {
+		log.Fatal("❌ Error: JWT_SECRET is not set in .env")
+	}
+
 	db, err := repository.NewDB(dsn)
 	if err != nil {
 		log.Fatal("Cannot connect to DB:", err)
@@ -225,6 +230,7 @@ func main() {
 	system.Use(middleware.JWTMiddleware()) // ใช้ Middleware ตรวจสอบสิทธิ์
 	{
 		userMgmt := system.Group("/user_management")
+		userMgmt.Use(middleware.RequireHR()) // จัดการข้อมูล user/โควต้าลา อนุญาต HR หรือ admin
 		{
 
 			userMgmt.GET("/users", userHdl.GetAllUsers)
@@ -257,6 +263,7 @@ func main() {
 		}
 
 		roleMgmt := system.Group("/role_management")
+		roleMgmt.Use(middleware.RequireHR()) // HR สร้าง/assign role ได้ แต่ห้ามเป็น role_type admin/hr (เช็คเพิ่มใน handler)
 		{
 			roleMgmt.GET("/role", userHdl.GetRolesWithSubordinatesHandler)
 
@@ -273,18 +280,19 @@ func main() {
 
 		configGroup := system.Group("/config")
 		{
-			// Budget Year
+			// GET เปิดให้ authenticated user ทุกคนอ่านได้ (frontend ทุก role ดึง config พวกนี้ตอน login)
+			// PUT ต้อง admin เท่านั้น เพราะเป็นการแก้ค่ากลางที่กระทบทั้งระบบ
 			configGroup.GET("/budget_year/get", configHdl.GetBudgetYear)
-			configGroup.PUT("/budget_year/update", configHdl.UpdateBudgetYear)
+			configGroup.PUT("/budget_year/update", middleware.RequireAdmin(), configHdl.UpdateBudgetYear)
 
 			configGroup.GET("/attendance_time/get", configHdl.GetAttendanceTime)
-			configGroup.PUT("/attendance_time/update", configHdl.UpdateAttendanceTime)
+			configGroup.PUT("/attendance_time/update", middleware.RequireAdmin(), configHdl.UpdateAttendanceTime)
 
 			configGroup.GET("/attendance_request/get", configHdl.GetAttendanceRequest)
-			configGroup.PUT("/attendance_request/update", configHdl.UpdateAttendanceRequest)
+			configGroup.PUT("/attendance_request/update", middleware.RequireAdmin(), configHdl.UpdateAttendanceRequest)
 
 			configGroup.GET("/leave/get", configHdl.GetLeaveConfig)
-			configGroup.PUT("/leave/update", configHdl.UpdateLeaveConfig)
+			configGroup.PUT("/leave/update", middleware.RequireAdmin(), configHdl.UpdateLeaveConfig)
 		}
 	}
 

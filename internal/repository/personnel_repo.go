@@ -109,11 +109,14 @@ func (r *PersonnelRepo) GetRecent(managerID, personnelID, startDate, endDate str
 	var rows []Result
 	query.Scan(&rows)
 
+	// 🚩 แก้ (2026-08-12): เดิมไม่เช็ค allow-retroactive เลย ทำให้ประเภทลาที่อนุญาตลาย้อนหลังถูกตีตรา
+	// "overdue" ผิดๆ ในมุมมองหัวหน้า (ต่างจากมุมมองพนักงานเองที่เช็คถูกต้อง) — ใช้ helper กลางแทน
+	retroMap := GetLeaveRetroactiveMap(r.db)
+
 	for _, row := range rows {
 		finalStatus := row.Status
 
-		// 🌟 แปลงร่าง Status! ถ้าหลุดเข้ามาด้วยโควต้า pending แปลว่ามันเลยเวลาแล้ว ให้เปลี่ยนเป็น overdue
-		if finalStatus == "pending" && row.DateFrom.Before(now) {
+		if IsLeaveOverdue(row.Status, row.DateFrom, retroMap[row.LeaveType]) {
 			finalStatus = "overdue"
 		}
 
@@ -210,10 +213,11 @@ func (r *PersonnelRepo) GetDetail(managerID string, reqID int, baseURL string) (
         app.ApproveRole = expectedRoleName
     }
 
-    // 🌟 [NEW LOGIC] ตรรกะเช็คสถานะ overdue
+    // 🚩 แก้ (2026-08-12): เดิมไม่เช็ค allow-retroactive เลย — ใช้ helper กลางแทน (ดู GetRecent ด้านบน)
     finalStatus := req.Status
-    if finalStatus == "pending" && req.DateFrom.Before(time.Now()) {
-        finalStatus = "overdue" // เปลี่ยนสถานะเป็นเลยกำหนด ถ้าถึงวันลาแล้วยังไม่มีใครอนุมัติ
+    retroMap := GetLeaveRetroactiveMap(r.db)
+    if IsLeaveOverdue(req.Status, req.DateFrom, retroMap[req.LeaveType]) {
+        finalStatus = "overdue" // เปลี่ยนสถานะเป็นเลยกำหนด ถ้าถึงวันลาแล้วยังไม่มีใครอนุมัติ และ leave type นี้ไม่อนุญาตย้อนหลัง
     }
 
     // 🌟 ดักค่า 0001-01-01 ถ้ายังไม่มีประวัติการอนุมัติ ให้ส่งกลับเป็น null

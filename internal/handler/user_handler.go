@@ -1,9 +1,10 @@
 package handler
 
 import(
+    "errors"
     "log"
 	"net/http"
-	"my-app/internal/repository" 
+	"my-app/internal/repository"
 	"github.com/gin-gonic/gin"
 	"my-app/pkg/utils"
 	"fmt"
@@ -16,11 +17,35 @@ import(
 )
 
 type UserHandler struct {
-	repo *repository.UserRepo 
+	repo *repository.UserRepo
 }
 
 func NewUserHandler(repo *repository.UserRepo) *UserHandler {
 	return &UserHandler{repo: repo}
+}
+
+// isAdminCaller เช็คว่า user ที่ login อยู่ (จาก JWT) มี role_type "admin" หรือไม่
+func isAdminCaller(c *gin.Context) bool {
+	rolesVal, exists := c.Get("user_roles")
+	if !exists {
+		return false
+	}
+	roles, ok := rolesVal.([]string)
+	if !ok {
+		return false
+	}
+	for _, r := range roles {
+		if r == "admin" {
+			return true
+		}
+	}
+	return false
+}
+
+// restrictedRoleType เช็คว่า role_type ที่ขอสร้าง/แก้ไข เป็นระดับที่ต้องเป็น admin เท่านั้นถึงจะทำได้
+// (HR สร้าง/assign ได้เฉพาะ role_type ตำแหน่งหลัก/ตำแหน่งเพิ่มเติม เช่น "main" หรือ role_type อื่นที่ไม่ใช่ admin/hr)
+func restrictedRoleType(roleType string) bool {
+	return roleType == "admin" || roleType == "hr"
 }
 
 func (h *UserHandler) LoginWithGoogle(c *gin.Context) {
@@ -245,6 +270,10 @@ func (h *UserHandler) CreateUserSystem(c *gin.Context) {
 	}
 
 	if err := h.repo.CreateUserFull(req); err != nil {
+		if errors.Is(err, repository.ErrDuplicateUserID) || errors.Is(err, repository.ErrDuplicateEmail) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(500, gin.H{"error": "Failed to create user", "details": err.Error()})
 		return
 	}
@@ -365,6 +394,12 @@ func (h *UserHandler) UpdateRoleWithMembersHandler(c *gin.Context) {
 		return
 	}
 
+	// 1.1 HR แก้ role ให้เป็น admin/hr ไม่ได้ ต้องเป็น admin เท่านั้น
+	if restrictedRoleType(req.Type) && !isAdminCaller(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only admin can assign admin/hr role type"})
+		return
+	}
+
 	// 2. (Optional) รับ ID จาก URL มาทับใน Body เพื่อความชัวร์
 	idFromURL := c.Param("id")
 	if idFromURL != "" {
@@ -423,6 +458,12 @@ func (h *UserHandler) CreateRoleHandler(c *gin.Context) {
 	// 1. รับ JSON
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	// 1.1 HR สร้าง role type admin/hr ไม่ได้ ต้องเป็น admin เท่านั้น
+	if restrictedRoleType(req.Type) && !isAdminCaller(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only admin can create admin/hr role type"})
 		return
 	}
 

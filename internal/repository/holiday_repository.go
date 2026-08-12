@@ -2,9 +2,11 @@ package repository
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"gorm.io/gorm"
@@ -57,9 +59,14 @@ func (r *HolidayRepo) FetchAndSyncHolidays() error {
 	url := "https://gateway.api.bot.or.th/financial-institutions-holidays/"
 	req, _ := http.NewRequest("GET", url, nil)
 	req.Header.Add("Accept", "application/json")
-	
-	// 🔑 ใส่ API Key ของคุณตรงนี้นะครับ!
-	req.Header.Add("Authorization", "eyJvcmciOiI2NzM1NzgwZWM4YzFlYjAwMDEyYTM3NzEiLCJpZCI6ImMwZDYyYWEyNzAwMTRlYmI5MjE4NjFlMzA1OTUxNjlmIiwiaCI6Im11cm11cjEyOCJ9")
+
+	// 🔑 อ่านจาก env แทนการ hardcode ในซอร์ส (ตั้งค่าใน .env: BOT_API_TOKEN)
+	botToken := os.Getenv("BOT_API_TOKEN")
+	if botToken == "" {
+		log.Println("[CRON] ข้าม sync วันหยุด: ไม่ได้ตั้งค่า BOT_API_TOKEN ใน env")
+		return errors.New("BOT_API_TOKEN is not set")
+	}
+	req.Header.Add("Authorization", botToken)
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	res, err := client.Do(req)

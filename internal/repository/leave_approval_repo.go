@@ -18,10 +18,33 @@ func NewLeaveApprovalRepo(db *gorm.DB) *LeaveApprovalRepo {
 	return &LeaveApprovalRepo{db: db}
 }
 
-// เช็คสิทธิ์ว่า Manager คนนี้ดูแล User คนนี้จริงไหม
+// เช็คสิทธิ์ว่า Manager คนนี้ดูแล User คนนี้จริงไหม (ใช้กับหน้าดูข้อมูล/รายละเอียดเท่านั้น — ไม่ใช้กับการอนุมัติ)
+// นโยบาย (ยืนยันแล้ว 2026-08-12): หัวหน้า "ตำแหน่งเพิ่มเติม" (role_type ใดก็ได้ที่ผูกไว้ใน
+// subordinate_manager_roles) ดูข้อมูลลูกน้องได้ทั้งหมด แต่จะอนุมัติ/ปฏิเสธคำขอไม่ได้ (ดู canApprove)
+// — เลยไม่จำกัด role_type ตรงนี้ (เดิมจำกัดแค่ role_type='main' ทำให้หัวหน้าตำแหน่งเพิ่มเติมดูข้อมูลลูกน้องไม่ได้เลย)
 func (r *LeaveApprovalRepo) checkPermission(managerID, targetUserID string) bool {
 	if managerID == targetUserID {
 		return true // ดูของตัวเองได้
+	}
+	var adminCount int64
+	r.db.Table("user_roles ur").Joins("JOIN role r ON ur.role_id = r.role_id").
+		Where("ur.user_id = ? AND r.role_type = ?", managerID, "admin").Count(&adminCount)
+	if adminCount > 0 {
+		return true
+	}
+	var subCount int64
+	r.db.Table("subordinate_manager_roles smr").
+		Joins("JOIN user_roles mr ON smr.manager_role_id = mr.role_id").
+		Where("mr.user_id = ? AND smr.subordinate_id = ?", managerID, targetUserID).
+		Count(&subCount)
+	return subCount > 0
+}
+
+// canApprove เช็คสิทธิ์ก่อนอนุมัติ/ปฏิเสธจริง — ห้าม self-approve เสมอ (แม้เป็น admin)
+// ต่างจาก checkPermission ตรงนี้ตรงที่ checkPermission อนุญาต self-view แต่ตัวนี้ต้องไม่ใช่เจ้าของ request เอง
+func (r *LeaveApprovalRepo) canApprove(managerID, targetUserID string) bool {
+	if managerID == targetUserID {
+		return false // ห้ามอนุมัติ/ปฏิเสธคำขอของตัวเองเสมอ
 	}
 	var adminCount int64
 	r.db.Table("user_roles ur").Joins("JOIN role r ON ur.role_id = r.role_id").
@@ -335,7 +358,7 @@ func (r *LeaveApprovalRepo) GetRequestDetail(managerID string, reqID int, baseUR
 
     // 5. ตรรกะเช็คสถานะ Overdue
     finalStatus := req.Status
-    if finalStatus == "pending" && req.DateFrom.Before(time.Now()) && !req.AllowRetroactive {
+    if IsLeaveOverdue(req.Status, req.DateFrom, req.AllowRetroactive) {
         finalStatus = "overdue"
     }
     
@@ -372,20 +395,40 @@ func (r *LeaveApprovalRepo) GetRequestDetail(managerID string, reqID int, baseUR
 }
 
 // CalculateLeaveDays ใช้คำนวณจำนวนวันลาจริง โดยคิดเรื่อง ครึ่งเช้า/ครึ่งบ่าย
-func CalculateLeaveDays(from, to time.Time, fromAM, toAM bool) float64 {
-    // คำนวณวันเบื้องต้น (รวมวันเริ่มและวันจบ)
-    days := float64(to.Sub(from).Hours()/24) + 1
-
-    // ถ้าวันแรกไม่ได้ลาช่วงเช้า (เริ่มลาช่วงบ่าย) หักออก 0.5 วัน
-    if !fromAM {
-        days -= 0.5
+// 🚩 แก้ (2026-08-12): หักเสาร์-อาทิตย์/วันหยุดบริษัทออกจากวันที่นับ ให้ตรงกับตรรกะฝั่งสถิติ
+// (personnel_repo.go GetPersonnelStatistic) ที่ข้ามวันเหล่านี้อยู่แล้วตอนสรุปยอดวันลาที่ใช้จริง
+// มีผลเฉพาะคำขอใหม่ที่อนุมัติจากนี้ไป — ไม่ recalculate leave_balances เก่าที่ approved ไปแล้ว (ตามที่ยืนยัน)
+func CalculateLeaveDays(db *gorm.DB, from, to time.Time, fromAM, toAM bool) float64 {
+    var holidays []time.Time
+    db.Table("company_holidays").
+        Where("holiday_date >= ? AND holiday_date <= ?", from, to).
+        Pluck("holiday_date", &holidays)
+    holidayMap := make(map[string]bool)
+    for _, h := range holidays {
+        holidayMap[h.Format("2006-01-02")] = true
     }
-    // ถ้าวันสุดท้ายลาแค่ช่วงเช้า (กลับมาทำงานช่วงบ่าย) หักออก 0.5 วัน
-    if toAM {
-        days -= 0.5
+
+    days := 0.0
+    for d := from; !d.After(to); d = d.AddDate(0, 0, 1) {
+        if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday || holidayMap[d.Format("2006-01-02")] {
+            continue // ไม่นับเสาร์-อาทิตย์/วันหยุดเป็นวันลา
+        }
+
+        dayVal := 1.0
+        // ถ้าวันแรก (ที่เป็นวันทำงาน) ไม่ได้ลาช่วงเช้า (เริ่มลาช่วงบ่าย) หักออก 0.5 วัน
+        if d.Format("2006-01-02") == from.Format("2006-01-02") && !fromAM {
+            dayVal -= 0.5
+        }
+        // ถ้าวันสุดท้าย (ที่เป็นวันทำงาน) ลาแค่ช่วงเช้า (กลับมาทำงานช่วงบ่าย) หักออก 0.5 วัน
+        if d.Format("2006-01-02") == to.Format("2006-01-02") && toAM {
+            dayVal -= 0.5
+        }
+        days += dayVal
     }
 
-    if days < 0 { return 0 }
+    if days < 0 {
+        return 0
+    }
     return days
 }
 
@@ -413,6 +456,11 @@ func (r *LeaveApprovalRepo) ApproveRejectRequest(managerID string, reqID int, st
         }
         if err := tx.Table("leave_requests").Where("id = ?", reqID).First(&oldReq).Error; err != nil {
             return err
+        }
+
+        // 🚩 เช็คสิทธิ์ก่อนอนุมัติ/ปฏิเสธ: ต้องเป็น admin หรือหัวหน้าตัวจริงของเจ้าของคำขอ ห้าม self-approve
+        if !r.canApprove(managerID, oldReq.UserID) {
+            return ErrNoPermission
         }
 
         // 🌟 ป้องกันการกดย้ำ: ถ้าอนุมัติไปแล้ว (approved) จะไม่บวกยอด used ซ้ำอีก
@@ -450,17 +498,22 @@ func (r *LeaveApprovalRepo) ApproveRejectRequest(managerID string, reqID int, st
             tx.Table("leave_types").Where("name_en = ?", oldReq.LeaveType).Select("id").Scan(&typeID)
 
             // ข. คำนวณจำนวนวันที่ลาจริง
-            leaveDays := CalculateLeaveDays(oldReq.DateFrom, oldReq.DateTo, oldReq.FromDateMorning, oldReq.ToDateMorning)
+            leaveDays := CalculateLeaveDays(tx, oldReq.DateFrom, oldReq.DateTo, oldReq.FromDateMorning, oldReq.ToDateMorning)
 
             // ค. หาปีงบประมาณ
             budgetYear, _ := GetBudgetYear(tx, oldReq.DateFrom)
 
             // ง. อัปเดตตาราง leave_balances (บวกวันลาสะสมเพิ่มเข้าไป)
-            err := tx.Table("leave_balances").
+            // 🚩 แก้ (2026-08-12): เดิมเช็คแค่ .Error ซึ่ง GORM ไม่ error ถ้า WHERE ไม่เจอแถวเลย (UPDATE 0 แถว
+            // แบบเงียบๆ) ทำให้อนุมัติ "สำเร็จ" ทั้งที่โควต้าไม่ถูกตัดจริง — ต้องเช็ค RowsAffected ด้วยเสมอ
+            result := tx.Table("leave_balances").
                 Where("user_id = ? AND leave_type_id = ? AND year = ?", oldReq.UserID, typeID, budgetYear).
-                UpdateColumn("days_used", gorm.Expr("days_used + ?", leaveDays)).Error
-            if err != nil {
-                return errors.New("ไม่พบข้อมูลโควตาลาของพนักงานรายนี้ในปีงบประมาณปัจจุบัน")
+                UpdateColumn("days_used", gorm.Expr("days_used + ?", leaveDays))
+            if result.Error != nil {
+                return result.Error
+            }
+            if result.RowsAffected == 0 {
+                return errors.New("ไม่พบข้อมูลโควตาลาของพนักงานรายนี้ในปีงบประมาณปัจจุบัน กรุณาตั้งค่าโควตาก่อนอนุมัติ")
             }
         }
 
