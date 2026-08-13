@@ -25,8 +25,18 @@ func NewAttendanceReqHandler(repo *repository.UserRepo) *AttendanceReqHandler {
 func (h *AttendanceReqHandler) CreateTimeRequest(c *gin.Context) {
 	userID := c.MustGet("user_id").(string)
 
-	dateFrom, _ := time.Parse(time.RFC3339, c.PostForm("date-from"))
-	dateTo, _ := time.Parse(time.RFC3339, c.PostForm("date-to"))
+	// 🚩 แก้: เดิมทิ้ง error ของ time.Parse ไปเลย (_) — วันที่ format ผิดจะกลายเป็น
+	// zero-value (0001-01-01) เงียบๆ แล้วบันทึกลง DB โดยไม่มีใครรู้ตัว
+	dateFrom, err := time.Parse(time.RFC3339, c.PostForm("date-from"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "รูปแบบวันที่เริ่มไม่ถูกต้อง", "details": err.Error()})
+		return
+	}
+	dateTo, err := time.Parse(time.RFC3339, c.PostForm("date-to"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "รูปแบบวันที่สิ้นสุดไม่ถูกต้อง", "details": err.Error()})
+		return
+	}
 	startTime := c.PostForm("start-time")
 	endTime := c.PostForm("end-time")
 	remark := c.PostForm("remark")
