@@ -130,6 +130,7 @@ func main() {
 	api.Use(middleware.JWTMiddleware())
 	{
 		api.GET("/init", userHdl.InitInfo)
+		api.GET("/server-time", userHdl.GetServerTime)
 
 		attendance := api.Group("/attendance")
 		{

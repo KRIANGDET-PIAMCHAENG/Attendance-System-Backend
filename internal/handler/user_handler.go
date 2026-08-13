@@ -140,6 +140,12 @@ func (h *UserHandler) GetUserInfo(c *gin.Context) {
     c.JSON(200, userInfo)
 }
 
+// GetServerTime คืนเวลาปัจจุบันของเครื่อง server เอง (UTC) — ใช้แทน third-party time API
+// ฝั่ง frontend ที่พึ่งพาไม่ได้ (timeapi.io เคยส่งเวลาผิดไปเกือบ 30 นาที)
+func (h *UserHandler) GetServerTime(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"utc": time.Now().UTC().Format(time.RFC3339)})
+}
+
 func (h *UserHandler) InitInfo(c *gin.Context) {
     // 1. ดึง user_id จาก Middleware (Context)
     userID, exists := c.Get("user_id")
