@@ -1,11 +1,37 @@
 package repository
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"gorm.io/gorm"
 	"os"
 	"time"
+
+	"my-app/internal/entity"
 )
+
+// GetLeaveSettings ดึง leave_config เฉพาะประเภทลาที่ระบุ (ใช้เช็ค required-remark/required-evidence-file/
+// request-need-signature ก่อนบันทึกใบลา — เดิม backend ไม่เช็คเลย พึ่ง frontend อย่างเดียว)
+func (r *UserRepo) GetLeaveSettings(leaveType string) (entity.LeaveSettings, error) {
+	var cfg entity.SystemConfig
+	if err := r.db.First(&cfg, "config_key = ?", "leave_config").Error; err != nil {
+		return entity.LeaveSettings{}, err
+	}
+	raw, ok := cfg.ConfigValue[leaveType]
+	if !ok {
+		return entity.LeaveSettings{}, fmt.Errorf("no leave_config entry for type %q", leaveType)
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return entity.LeaveSettings{}, err
+	}
+	var settings entity.LeaveSettings
+	if err := json.Unmarshal(b, &settings); err != nil {
+		return entity.LeaveSettings{}, err
+	}
+	return settings, nil
+}
 
 type CreateLeaveRequest struct {
 	LeaveType       string `form:"leave-type" binding:"required"`

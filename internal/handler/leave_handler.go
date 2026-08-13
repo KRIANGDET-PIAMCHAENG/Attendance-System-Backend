@@ -33,6 +33,29 @@ func (h *LeaveHandler) CreateLeaveRequest(c *gin.Context) {
 	// 2. ดึง User ID ออกมาจาก Context (JWT)
 	userID := c.MustGet("user_id").(string)
 
+	// 🚩 เช็ค required-remark/required-evidence-file/request-need-signature ตาม leave_config
+	// ของประเภทลานั้น — เดิม backend ไม่เช็คเลย พึ่ง frontend อย่างเดียว (bypass ได้ถ้ายิง API ตรง)
+	if settings, err := h.repo.GetLeaveSettings(req.LeaveType); err == nil {
+		if settings.RequiredRemark && req.Remark == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาระบุหมายเหตุ"})
+			return
+		}
+		if settings.RequestNeedSignature {
+			if _, sigErr := c.FormFile("signature"); sigErr != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาแนบลายเซ็น"})
+				return
+			}
+		}
+		if settings.RequiredEvidenceFile {
+			form, formErr := c.MultipartForm()
+			if formErr != nil || len(form.File["files"]) == 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาแนบไฟล์หลักฐาน"})
+				return
+			}
+		}
+	}
+	// ไม่มี config ให้เช็ค (err != nil) ถือว่าไม่บังคับอะไรเพิ่ม ปล่อยผ่านเหมือนเดิม
+
 	// check ่ว่า overlap ไหม
 	isOverlap, err := h.repo.CheckOverlappingLeave(userID, req.DateFrom, req.DateTo)
 	if err != nil {
