@@ -2,6 +2,7 @@ package repository
 
 import (
 	//"context"
+	"errors"
 	"fmt"
 	//"my-app/internal/entity"
 	"gorm.io/gorm"
@@ -453,6 +454,15 @@ func (r *UserRepo) UpdateUserRoles(userID string, roleIDs []string) error {
 
 func (r *UserRepo) UpdateUserMaxLeave(userID string, req MaxLeavePart) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		// 🚩 แก้ (2026-08-13): เดิม WHERE ไม่กรอง year เลย (แก้โควตาปีนี้จะไปทับ/อัปเดตแถวปีอื่น
+		// ที่มีอยู่ด้วย) และตอน insert แถวใหม่ก็ hardcode "year": 2026 ตรงๆ — พอผ่านวันตัดรอบปีงบ
+		// ถัดไป (ปีงบใหม่จะกลายเป็นปีอื่นตาม GetBudgetYear) โควตาที่ HR เพิ่งตั้งจะเข้าปีผิด
+		// ทำให้อนุมัติคำขอลาไม่ได้ (หาแถวโควต้าปีปัจจุบันไม่เจอ) ทั้งที่เพิ่งตั้งค่าสำเร็จไป
+		currentYear, err := GetBudgetYear(tx, time.Now())
+		if err != nil {
+			return errors.New("ไม่สามารถคำนวณปีงบประมาณได้")
+		}
+
 		leaveMap := map[string]float64{
 			"sick":      req.Sick,
 			"personal":  req.Personal,
@@ -468,21 +478,19 @@ func (r *UserRepo) UpdateUserMaxLeave(userID string, req MaxLeavePart) error {
 			err := tx.Table("leave_types").Select("id").Where("LOWER(name_en) = LOWER(?)", nameEn).Scan(&typeID).Error
 
 			if err == nil && typeID != 0 {
-				// 2. อัปเดตโดยเช็คแค่ user_id และ leave_type_id
-				// เพื่อให้มันไปทับข้อมูลเดิม (ID 1-6) ที่ไม่มีค่า year ได้
+				// 2. อัปเดตเฉพาะแถวของปีงบประมาณปัจจุบันเท่านั้น ไม่ทับปีอื่น
 				result := tx.Table("leave_balances").
-					Where("user_id = ? AND leave_type_id = ?", userID, typeID).
+					Where("user_id = ? AND leave_type_id = ? AND year = ?", userID, typeID, currentYear).
 					Update("days_allowed", days)
 
-				// 3. ถ้าไม่มีข้อมูลอยู่เลยจริงๆ ค่อยสร้างใหม่ (Optional)
-				// แต่ถ้าคุณอยากให้ "Update อย่างเดียว" สามารถลบ block if ด้านล่างนี้ทิ้งได้เลยครับ
+				// 3. ถ้ายังไม่มีแถวของปีงบปัจจุบัน ค่อยสร้างใหม่ให้ตรงปี
 				if result.RowsAffected == 0 {
 					tx.Table("leave_balances").Create(map[string]interface{}{
 						"user_id":       userID,
 						"leave_type_id": typeID,
 						"days_allowed":  days,
 						"days_used":     0,
-						"year":          2026,
+						"year":          currentYear,
 					})
 				}
 			}
