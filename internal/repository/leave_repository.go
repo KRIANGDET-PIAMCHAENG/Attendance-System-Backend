@@ -345,6 +345,54 @@ type LeaveBalanceInfo struct {
 	DaysAllowed float64 `gorm:"column:days_allowed"`
 }
 
+// GetPendingLeaveDays รวมจำนวนวันลาของคำขอที่ "ยังรออนุมัติ" ของประเภทลานั้นในปีงบปัจจุบัน
+//
+// 🚩 เพิ่ม (2026-08-13): เดิมแบนเนอร์สิทธิ์ลาโชว์แค่ used ซึ่งเพิ่มตอนอนุมัติเท่านั้น
+// พนักงานยื่นค้างไว้กี่ใบก็ยังเห็น "เหลือเต็มโควตา" แล้วยื่นเกินไปเรื่อยๆ จนไปตาย
+// ตอนหัวหน้าอนุมัติ — ต้องนับคำขอที่ค้างอยู่ด้วยถึงจะสะท้อนความจริง
+// ใช้ CalculateLeaveDays ตัวเดียวกับตอนอนุมัติ (ตัดเสาร์-อาทิตย์/วันหยุด) จะได้ไม่เพี้ยนกัน
+func (r *UserRepo) GetPendingLeaveDays(userID string, leaveTypeStr string) (float64, error) {
+	budgetYear, err := GetBudgetYear(r.db, time.Now())
+	if err != nil {
+		return 0, err
+	}
+
+	var rows []struct {
+		DateFrom        time.Time `gorm:"column:date_from"`
+		DateTo          time.Time `gorm:"column:date_to"`
+		FromDateMorning bool      `gorm:"column:from_date_morning"`
+		ToDateMorning   bool      `gorm:"column:to_date_morning"`
+	}
+	if err := r.db.Table("leave_requests").
+		Select("date_from, date_to, from_date_morning, to_date_morning").
+		Where("user_id = ? AND LOWER(leave_type) = LOWER(?) AND status = ? AND budget_year = ?",
+			userID, leaveTypeStr, "pending", budgetYear).
+		Find(&rows).Error; err != nil {
+		return 0, err
+	}
+
+	total := 0.0
+	for _, row := range rows {
+		total += CalculateLeaveDays(r.db, row.DateFrom, row.DateTo, row.FromDateMorning, row.ToDateMorning)
+	}
+	return total, nil
+}
+
+// CalculateLeaveDaysFor คำนวณจำนวนวันลาจริงของช่วงวันที่ (ตัดเสาร์-อาทิตย์/วันหยุด)
+// ให้ frontend เรียกใช้แทนการคำนวณเอง — เดิม frontend นับวันปฏิทินดิบ ทำให้ตัวเลข
+// เตือน "จะเกินสิทธิ์กี่วัน" ไม่ตรงกับที่ backend หักจริงตอนอนุมัติ
+func (r *UserRepo) CalculateLeaveDaysFor(fromStr, toStr string, fromAM, toAM bool) (float64, error) {
+	from, err := time.Parse(time.RFC3339, fromStr)
+	if err != nil {
+		return 0, errors.New("รูปแบบวันที่เริ่มต้นไม่ถูกต้อง")
+	}
+	to, err := time.Parse(time.RFC3339, toStr)
+	if err != nil {
+		return 0, errors.New("รูปแบบวันที่สิ้นสุดไม่ถูกต้อง")
+	}
+	return CalculateLeaveDays(r.db, from, to, fromAM, toAM), nil
+}
+
 func (r *UserRepo) GetLeaveBalanceInfo(userID string, leaveTypeStr string) (float64, float64, error) {
 	var typeID int
 

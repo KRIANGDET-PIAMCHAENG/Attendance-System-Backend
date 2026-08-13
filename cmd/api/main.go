@@ -153,6 +153,7 @@ func main() {
 		{
 			leave_request.POST("/create", leaveHdl.CreateLeaveRequest)
 			leave_request.GET("/leave_info", leaveHdl.GetLeaveInfo)
+			leave_request.GET("/calculate_days", leaveHdl.CalculateLeaveDays)
 
 			leave_request.PUT("/resend", leaveHdl.ResendLeaveRequest)
 

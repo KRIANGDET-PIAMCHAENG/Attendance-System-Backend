@@ -383,11 +383,34 @@ func (h *LeaveHandler) GetLeaveInfo(c *gin.Context) {
 		return
 	}
 
-	// 4. ส่งข้อมูลกลับ (ตัวเลข Float จะถูกแปลงเป็น JSON Number เช่น 10.5 และ 60)
+	// 4. จำนวนวันของคำขอที่ยังรออนุมัติ (ยังไม่ถูกหักออกจาก days_used)
+	pending, pErr := h.repo.GetPendingLeaveDays(userID, leaveType)
+	if pErr != nil {
+		pending = 0 // ดึงไม่ได้ก็ไม่ควรทำให้ทั้ง endpoint พัง
+	}
+
+	// 5. ส่งข้อมูลกลับ (ตัวเลข Float จะถูกแปลงเป็น JSON Number เช่น 10.5 และ 60)
 	c.JSON(http.StatusOK, gin.H{
-		"used": used,
-		"max":  max,
+		"used":    used,
+		"max":     max,
+		"pending": pending,
 	})
+}
+
+// CalculateLeaveDays: GET /api/leave_request/calculate_days
+// ให้ frontend ถามจำนวนวันลาจริงของช่วงวันที่ (ตัดเสาร์-อาทิตย์/วันหยุด) แทนคำนวณเอง
+func (h *LeaveHandler) CalculateLeaveDays(c *gin.Context) {
+	days, err := h.repo.CalculateLeaveDaysFor(
+		c.Query("date-from"),
+		c.Query("date-to"),
+		c.Query("from-date-morning") != "false",
+		c.Query("to-date-morning") == "true",
+	)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"days": days})
 }
 
 func (h *LeaveHandler) ResendLeaveRequest(c *gin.Context) {
