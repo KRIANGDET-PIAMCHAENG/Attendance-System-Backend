@@ -41,6 +41,11 @@ func (r *ConfigRepo) ApplyBudgetYearChange(mode string) error {
 	return ApplyBudgetYearChange(r.db, mode)
 }
 
+// GetCurrentBudgetPeriod ให้ handler เรียกผ่าน repo ได้
+func (r *ConfigRepo) GetCurrentBudgetPeriod() (int, time.Time, time.Time, error) {
+	return GetCurrentBudgetPeriod(r.db)
+}
+
 // GetConfig ดึงค่า Config ตาม Key
 func (r *ConfigRepo) GetConfig(key string) (map[string]interface{}, error) {
 	var config entity.SystemConfig
@@ -166,6 +171,29 @@ func GetBudgetYear(db *gorm.DB, targetDate time.Time) (int, error) {
 	}
 
 	return materializeFor(db, d)
+}
+
+// GetCurrentBudgetPeriod คืนเลขปีงบ + ขอบเขต (วันเริ่ม/วันจบ) ของปีงบที่ครอบ "วันนี้"
+func GetCurrentBudgetPeriod(db *gorm.DB) (int, time.Time, time.Time, error) {
+	today := dayOnly(time.Now())
+
+	year, err := GetBudgetYear(db, today) // materialize ให้ถ้ายังไม่มี
+	if err != nil {
+		return 0, time.Time{}, time.Time{}, err
+	}
+
+	var p struct {
+		Start *time.Time `gorm:"column:date_start"`
+		End   *time.Time `gorm:"column:date_end"`
+	}
+	if err := db.Table("budget_years").Select("date_start, date_end").
+		Where("year = ?", year).Scan(&p).Error; err != nil {
+		return 0, time.Time{}, time.Time{}, err
+	}
+	if p.Start == nil || p.End == nil {
+		return 0, time.Time{}, time.Time{}, errors.New("ไม่พบขอบเขตปีงบประมาณปัจจุบัน")
+	}
+	return year, dayOnly(*p.Start), dayOnly(*p.End), nil
 }
 
 // materializeFor สร้างช่วงปีงบเพิ่มจนครอบวันที่ d โดยไม่แตะช่วงที่มีอยู่แล้ว

@@ -284,6 +284,7 @@ func main() {
 			// GET เปิดให้ authenticated user ทุกคนอ่านได้ (frontend ทุก role ดึง config พวกนี้ตอน login)
 			// PUT ต้อง admin เท่านั้น เพราะเป็นการแก้ค่ากลางที่กระทบทั้งระบบ
 			configGroup.GET("/budget_year/get", configHdl.GetBudgetYear)
+			configGroup.GET("/budget_year/current", configHdl.GetCurrentBudgetPeriod)
 			configGroup.PUT("/budget_year/update", middleware.RequireAdmin(), configHdl.UpdateBudgetYear)
 
 			configGroup.GET("/attendance_time/get", configHdl.GetAttendanceTime)

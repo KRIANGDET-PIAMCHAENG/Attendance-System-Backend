@@ -56,6 +56,13 @@ func (h *LeaveHandler) CreateLeaveRequest(c *gin.Context) {
 	}
 	// ไม่มี config ให้เช็ค (err != nil) ถือว่าไม่บังคับอะไรเพิ่ม ปล่อยผ่านเหมือนเดิม
 
+	// 🚩 ลาได้เฉพาะภายในปีงบประมาณปัจจุบันเท่านั้น (กันคำขอคร่อมวันตัดรอบ ซึ่งจะทำให้
+	// หักโควตาลงปีเดียวทั้งก้อน และกันยื่นลาปีงบที่ยังไม่ได้ตั้งโควตา)
+	if err := h.repo.ValidateLeaveWithinCurrentBudgetYear(req.DateFrom, req.DateTo); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
 	// check ่ว่า overlap ไหม
 	isOverlap, err := h.repo.CheckOverlappingLeave(userID, req.DateFrom, req.DateTo)
 	if err != nil {

@@ -122,6 +122,39 @@ func (r *UserRepo) SaveLeaveAttachment(leaveID int, filePath string, fileName st
 }
 
 // ตรวจสอบว่ามีใบลาที่ซ้อนทับกันอยู่หรือไม่
+// ValidateLeaveWithinCurrentBudgetYear เช็คว่าช่วงวันลาอยู่ใน "ปีงบประมาณปัจจุบัน" ทั้งหมด
+//
+// 🚩 เพิ่ม (2026-08-13): เดิมไม่มีการจำกัดเลย ยื่นลาปีไหนก็ได้ (ทั้งอดีต/อนาคต) ทำให้
+//  1. คำขอที่คร่อมวันตัดรอบปีงบ ถูกหักโควตาลงปีเดียวทั้งก้อน (ยอดเพี้ยน)
+//  2. ยื่นลาปีงบอนาคตที่ยังไม่ตั้งโควตา -> ค้างอนุมัติไม่ได้
+//
+// นโยบายที่ยืนยันแล้ว: ลาได้เฉพาะภายในปีงบประมาณปัจจุบันเท่านั้น
+func (r *UserRepo) ValidateLeaveWithinCurrentBudgetYear(startDate, endDate string) error {
+	from, err := time.Parse(time.RFC3339, startDate)
+	if err != nil {
+		return errors.New("รูปแบบวันที่เริ่มต้นไม่ถูกต้อง")
+	}
+	to, err := time.Parse(time.RFC3339, endDate)
+	if err != nil {
+		return errors.New("รูปแบบวันที่สิ้นสุดไม่ถูกต้อง")
+	}
+
+	_, periodStart, periodEnd, err := GetCurrentBudgetPeriod(r.db)
+	if err != nil {
+		return errors.New("ไม่สามารถตรวจสอบปีงบประมาณปัจจุบันได้")
+	}
+
+	f := dayOnly(from)
+	t := dayOnly(to)
+	if f.Before(periodStart) || t.After(periodEnd) {
+		return fmt.Errorf(
+			"สามารถยื่นคำขอลาได้เฉพาะภายในปีงบประมาณปัจจุบันเท่านั้น (%s ถึง %s)",
+			periodStart.Format("02/01/2006"), periodEnd.Format("02/01/2006"),
+		)
+	}
+	return nil
+}
+
 func (r *UserRepo) CheckOverlappingLeave(userID string, startDate string, endDate string) (bool, error) {
 	// แปลง String เป็น time.Time ก่อน
 	reqStart, err := time.Parse(time.RFC3339, startDate)

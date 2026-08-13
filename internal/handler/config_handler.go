@@ -32,6 +32,22 @@ func (h *ConfigHandler) GetBudgetYear(c *gin.Context) {
 	c.JSON(http.StatusOK, data)
 }
 
+// GetCurrentBudgetPeriod: GET /system/config/budget_year/current
+// 🚩 เพิ่ม (2026-08-13): ให้ frontend รู้ขอบเขตปีงบปัจจุบัน เพื่อจำกัดปฏิทินตอนเลือกวันลา
+// (นโยบาย: ยื่นลาได้เฉพาะภายในปีงบประมาณปัจจุบันเท่านั้น)
+func (h *ConfigHandler) GetCurrentBudgetPeriod(c *gin.Context) {
+	year, start, end, err := h.repo.GetCurrentBudgetPeriod()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "ไม่สามารถดึงขอบเขตปีงบประมาณปัจจุบันได้"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"year":       year,
+		"date-start": start.Format("2006-01-02"),
+		"date-end":   end.Format("2006-01-02"),
+	})
+}
+
 // UpdateBudgetYear: PUT /system/config/budget_year/update
 //
 // 🚩 (2026-08-13) รับ field "apply-mode" เพิ่ม เพื่อให้ admin เลือกได้ว่าจะให้วันตัดรอบใหม่
