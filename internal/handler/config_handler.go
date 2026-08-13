@@ -86,15 +86,10 @@ func (h *ConfigHandler) UpdateBudgetYear(c *gin.Context) {
 		return
 	}
 
-	// 3. บันทึกลง DB
-	if err := h.repo.SaveConfig("budget_year", req.ConfigBudgetYear); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update config"})
-		return
-	}
-
-	// 4. ปรับขอบเขตปีงบตามโหมดที่เลือก (ปีเก่าไม่ถูกแตะเสมอ)
-	if err := h.repo.ApplyBudgetYearChange(mode); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to apply budget year change", "details": err.Error()})
+	// 3. บันทึก config + ปรับขอบเขตปีงบใน transaction เดียว (ถ้าปรับไม่ผ่าน config จะ rollback)
+	// ปีงบที่ผ่านไปแล้วไม่ถูกแตะเสมอ
+	if err := h.repo.SaveBudgetYearWithMode(req.ConfigBudgetYear, mode); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 

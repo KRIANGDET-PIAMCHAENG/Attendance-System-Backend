@@ -513,6 +513,25 @@ func (r *LeaveApprovalRepo) ApproveRejectRequest(managerID string, reqID int, st
                 budgetYear, _ = GetBudgetYear(tx, oldReq.DateFrom)
             }
 
+            // 🚩 กันชั้นสุดท้าย (2026-08-13): ยืนยันว่าช่วงวันลายังอยู่ในขอบเขตของปีงบที่บันทึกไว้
+            // ครบทั้งก้อนจริง — ถ้าไม่ (เช่น admin ย้ายวันตัดรอบจนคำขอนี้กลายเป็นคร่อมปีงบ)
+            // ห้ามอนุมัติ เพราะจะหักโควตาลงปีเดียวทั้งก้อนแบบผิดๆ
+            var period struct {
+                Start *time.Time `gorm:"column:date_start"`
+                End   *time.Time `gorm:"column:date_end"`
+            }
+            tx.Table("budget_years").Select("date_start, date_end").
+                Where("year = ?", budgetYear).Scan(&period)
+            if period.Start != nil && period.End != nil {
+                f := oldReq.DateFrom.UTC().Truncate(24 * time.Hour)
+                t := oldReq.DateTo.UTC().Truncate(24 * time.Hour)
+                ps := period.Start.UTC().Truncate(24 * time.Hour)
+                pe := period.End.UTC().Truncate(24 * time.Hour)
+                if f.Before(ps) || t.After(pe) {
+                    return errors.New("ไม่สามารถอนุมัติได้ เนื่องจากช่วงวันลาของคำขอนี้ไม่อยู่ในปีงบประมาณเดียวกันทั้งหมดแล้ว (วันตัดรอบปีงบประมาณถูกเปลี่ยนหลังจากยื่นคำขอ) กรุณาให้ผู้ยื่นยกเลิกแล้วยื่นคำขอใหม่")
+                }
+            }
+
             // ง. อัปเดตตาราง leave_balances (บวกวันลาสะสมเพิ่มเข้าไป)
             // 🚩 แก้ (2026-08-12): เดิมเช็คแค่ .Error ซึ่ง GORM ไม่ error ถ้า WHERE ไม่เจอแถวเลย (UPDATE 0 แถว
             // แบบเงียบๆ) ทำให้อนุมัติ "สำเร็จ" ทั้งที่โควต้าไม่ถูกตัดจริง — ต้องเช็ค RowsAffected ด้วยเสมอ

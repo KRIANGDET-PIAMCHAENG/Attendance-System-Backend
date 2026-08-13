@@ -3,7 +3,9 @@ package repository
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"my-app/internal/entity"
+	"strings"
 	"time"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -36,9 +38,29 @@ func (r *ConfigRepo) SaveConfig(key string, value interface{}) error {
 	}).Create(&config).Error
 }
 
-// ApplyBudgetYearChange ให้ handler เรียกผ่าน repo ได้ (ดูรายละเอียดที่ฟังก์ชันระดับ package ด้านล่าง)
-func (r *ConfigRepo) ApplyBudgetYearChange(mode string) error {
-	return ApplyBudgetYearChange(r.db, mode)
+// SaveBudgetYearWithMode บันทึก config วันตัดรอบ + ปรับขอบเขตปีงบ ใน transaction เดียว
+//
+// 🚩 ต้องอยู่ใน transaction เดียวกัน (2026-08-13): ถ้าปรับขอบเขตไม่ผ่าน (เช่นติดคำขอลาที่
+// จะกลายเป็นคร่อมปีงบ) ต้อง rollback การบันทึก config ด้วย ไม่งั้น config จะถูกเปลี่ยนไป
+// แล้วแต่ขอบเขตปีงบยังเป็นของเดิม = สถานะไม่ตรงกัน
+func (r *ConfigRepo) SaveBudgetYearWithMode(value interface{}, mode string) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		jsonBytes, _ := json.Marshal(value)
+		var jsonMap map[string]interface{}
+		if err := json.Unmarshal(jsonBytes, &jsonMap); err != nil {
+			return err
+		}
+
+		config := entity.SystemConfig{ConfigKey: "budget_year", ConfigValue: jsonMap}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "config_key"}},
+			DoUpdates: clause.AssignmentColumns([]string{"config_value", "updated_at"}),
+		}).Create(&config).Error; err != nil {
+			return err
+		}
+
+		return ApplyBudgetYearChange(tx, mode)
+	})
 }
 
 // GetCurrentBudgetPeriod ให้ handler เรียกผ่าน repo ได้
@@ -318,6 +340,34 @@ func ApplyBudgetYearChange(db *gorm.DB, mode string) error {
 	// อย่าย่นปีปัจจุบันจนจบก่อนวันนี้ (จะทำให้วันนี้ไม่มีปีงบครอบ)
 	if newEnd.Before(today) {
 		return nil
+	}
+
+	// 🚩 กันเคส (2026-08-13): คำขอลาที่ยื่นถูกต้องไว้ก่อนหน้า (อยู่ในปีงบเดิมครบ) อาจกลาย
+	// เป็น "คร่อม" ปีงบทันทีที่ย้ายวันจบรอบ แล้วตอนอนุมัติจะหักโควตาลงปีเดียวทั้งก้อน
+	// (ยอดเพี้ยน) — ถ้าจะเกิดเคสนี้ ให้ปฏิเสธการแก้ config ไปเลย พร้อมบอกว่าติดคำขอไหน
+	var pending []struct {
+		ID   int       `gorm:"column:id"`
+		From time.Time `gorm:"column:date_from"`
+		To   time.Time `gorm:"column:date_to"`
+	}
+	if err := db.Table("leave_requests").
+		Select("id, date_from, date_to").
+		Where("status = ? AND budget_year = ?", "pending", cur.Year).
+		Find(&pending).Error; err != nil {
+		return err
+	}
+
+	var blocking []string
+	for _, r := range pending {
+		if dayOnly(r.To).After(newEnd) {
+			blocking = append(blocking, fmt.Sprintf("LEV%012d", r.ID))
+		}
+	}
+	if len(blocking) > 0 {
+		return fmt.Errorf(
+			"ไม่สามารถปิดรอบปีงบประมาณที่วันดังกล่าวได้ เนื่องจากมีคำขอลาที่รออนุมัติอยู่คร่อมวันตัดรอบใหม่ (%s) กรุณาอนุมัติ/ปฏิเสธคำขอเหล่านี้ก่อน หรือเลือกให้มีผลปีงบประมาณถัดไปแทน",
+			strings.Join(blocking, ", "),
+		)
 	}
 
 	return db.Table("budget_years").Where("year = ?", cur.Year).
