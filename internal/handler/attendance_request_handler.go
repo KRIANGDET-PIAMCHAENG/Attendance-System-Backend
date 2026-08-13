@@ -41,6 +41,29 @@ func (h *AttendanceReqHandler) CreateTimeRequest(c *gin.Context) {
 	endTime := c.PostForm("end-time")
 	remark := c.PostForm("remark")
 
+	// 🚩 เช็ค required-remark/required-evidence-file/request-need-signature ตาม attendance_request
+	// config — เดิม backend ไม่เช็คเลย พึ่ง frontend อย่างเดียว (bypass ได้ถ้ายิง API ตรง)
+	if settings, err := h.repo.GetAttendanceRequestSettings(); err == nil {
+		if settings.RequiredRemark && remark == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาระบุหมายเหตุ"})
+			return
+		}
+		if settings.RequestNeedSignature {
+			if _, sigErr := c.FormFile("signature"); sigErr != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาแนบลายเซ็น"})
+				return
+			}
+		}
+		if settings.RequiredEvidenceFile {
+			form, formErr := c.MultipartForm()
+			if formErr != nil || len(form.File["files"]) == 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาแนบไฟล์หลักฐาน"})
+				return
+			}
+		}
+	}
+	// ไม่มี config ให้เช็ค (err != nil) ถือว่าไม่บังคับอะไรเพิ่ม ปล่อยผ่านเหมือนเดิม
+
 	// 1.1 จัดการไฟล์ลายเซ็น
 	var signaturePath string
 	sigFile, err := c.FormFile("signature")
