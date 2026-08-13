@@ -25,10 +25,18 @@ func (h *StatHandler) GetUserStatistic(c *gin.Context) {
 		return
 	}
 
+	// 🚩 แก้ (2026-08-13): default ต้องเป็น "ปีงบประมาณ" ปัจจุบัน ไม่ใช่ปีปฏิทิน
+	// GetPersonnelStatistic ตีความ year เป็นปีงบ (ไป lookup ขอบเขตจากตาราง budget_years)
+	// เดิมใช้ time.Now().Year() ซึ่งบังเอิญตรงกันตอนนี้ แต่พอผ่านวันตัดรอบ (เช่น 1 ต.ค.)
+	// ปีงบจะขยับเป็นปีถัดไปขณะที่ปีปฏิทินยังเท่าเดิม -> หน้าสถิติจะโชว์ข้อมูลปีงบเก่า
 	yearStr := c.Query("year")
 	year, err := strconv.Atoi(yearStr)
 	if err != nil || year == 0 {
-		year = time.Now().Year()
+		if by, bErr := h.repo.CurrentBudgetYear(); bErr == nil {
+			year = by
+		} else {
+			year = time.Now().Year()
+		}
 	}
 
 	// 🌟 โยน userID ไปทั้งช่อง managerID และ personnelID

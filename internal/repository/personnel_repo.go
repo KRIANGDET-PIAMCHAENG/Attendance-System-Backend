@@ -1051,3 +1051,9 @@ func (r *PersonnelRepo) GetPersonnelStatistic(managerID, personnelID string, tar
         },
     }, nil
 }
+// CurrentBudgetYear คืนเลขปีงบประมาณที่ครอบ "วันนี้" (ให้ handler ใช้เป็น default
+// แทนปีปฏิทิน — สถิติทั้งหมดอิงปีงบ ไม่ใช่ปี ค.ศ.)
+func (r *PersonnelRepo) CurrentBudgetYear() (int, error) {
+	year, _, _, err := GetCurrentBudgetPeriod(r.db)
+	return year, err
+}
