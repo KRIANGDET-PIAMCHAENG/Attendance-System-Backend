@@ -29,6 +29,13 @@ services:
         condition: service_healthy
     env_file:
       - .env
+    volumes:
+      # 🚩 แก้ (2026-08-13): เดิมไม่มี volume ให้ ./uploads เลย ไฟล์ที่ผู้ใช้อัปโหลด
+      # (ลายเซ็น, ไฟล์หลักฐานแนบใบลา) จึงอยู่แค่ใน writable layer ของคอนเทนเนอร์
+      # ทุกครั้งที่ deploy/rebuild แล้ว recreate คอนเทนเนอร์ = ไฟล์ผู้ใช้หายทั้งหมด
+      # ขณะที่ DB ยังเก็บ path ชี้ไปหาไฟล์ที่ไม่มีอยู่แล้ว (รูปเสีย/โหลดไม่ขึ้น)
+      - uploads:/app/uploads
 
 volumes:
   pgdata:
+  uploads:
