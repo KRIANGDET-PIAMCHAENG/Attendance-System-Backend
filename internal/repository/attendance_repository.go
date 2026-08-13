@@ -23,9 +23,14 @@ func (r *UserRepo) RecordAttendance(userID string, req RecordAttendanceRequest) 
 		return errors.New("Invalid timestamp format (ISO 8601 required)")
 	}
 
-	// 2. แปลงเป็นเวลาไทย (Asia/Bangkok) 
+	// 2. แปลงเป็นเวลาไทย (Asia/Bangkok)
 	// สำคัญมาก! ไม่งั้น 06:00 เช้า (ไทย) จะกลายเป็น 23:00 เมื่อวาน (UTC)
-	loc, _ := time.LoadLocation("Asia/Bangkok")
+	// 🚩 แก้: เดิมทิ้ง error (_) — ถ้า image ไม่มี tzdata, LoadLocation fail แล้ว loc เป็น nil
+	// ทำให้ .In(nil) panic (crash ทุกครั้งที่ checkin) แก้ให้ fallback แบบเดียวกับที่อื่นในโค้ด
+	loc, err2 := time.LoadLocation("Asia/Bangkok")
+	if err2 != nil {
+		loc = time.FixedZone("UTC+7", 7*60*60)
+	}
 	localTime := parsedTime.In(loc)
 
 	// 3. แยกชิ้นส่วน Date และ Time
