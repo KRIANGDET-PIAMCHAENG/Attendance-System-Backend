@@ -276,6 +276,31 @@ ALTER SEQUENCE public.leave_attachments_id_seq OWNED BY public.leave_attachments
 
 
 --
+-- Name: budget_years; Type: TABLE; Schema: public; Owner: postgres
+--
+-- 🚩 เพิ่ม (2026-08-13): เก็บ "ขอบเขตจริง" ของแต่ละปีงบประมาณไว้เป็นข้อมูล แทนที่จะ
+-- คำนวณสดจาก config `budget_year` ทุกครั้ง — เดิมพอ admin แก้วันตัดรอบ วันที่ในอดีต
+-- ทั้งหมดจะถูกตีความปีงบใหม่ย้อนหลัง ไม่ตรงกับ leave_balances/leave_requests ที่บันทึก
+-- ไว้แล้ว. ช่วงที่ถูกสร้างแล้ว = แช่แข็ง แก้ config ยังไงก็ไม่ขยับ, config ใหม่มีผลกับ
+-- ปีงบที่ยังไม่ถูกสร้างเท่านั้น. ทุกช่วงต้องต่อกันสนิท (date_start = ปีก่อนหน้า
+-- date_end + 1 วัน) ห้ามมีช่องว่าง — ตอนย้ายวันตัดรอบจะเกิด "ปีเปลี่ยนผ่าน" ที่ไม่ครบ
+-- 12 เดือน 1 ปี ซึ่งเป็นพฤติกรรมที่ถูกต้อง
+--
+
+CREATE TABLE public.budget_years (
+    year integer NOT NULL,
+    date_start date NOT NULL,
+    date_end date NOT NULL
+);
+
+
+ALTER TABLE public.budget_years OWNER TO postgres;
+
+ALTER TABLE ONLY public.budget_years
+    ADD CONSTRAINT budget_years_pkey PRIMARY KEY (year);
+
+
+--
 -- Name: leave_balances; Type: TABLE; Schema: public; Owner: postgres
 --
 

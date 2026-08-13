@@ -64,9 +64,13 @@ func (r *UserRepo) SaveLeaveRequest(userID string, req CreateLeaveRequest, signa
 		return 0, errors.New("invalid date-to format")
 	}
 
-	// 🚩 แก้ (2026-08-13): คำนวณปีงบประมาณ ณ ตอนยื่นคำขอครั้งเดียว แล้วบันทึกลงไปเลย
-	// (ดูคอมเมนต์ที่คอลัมน์ budget_year ใน init_db.sql) — ไม่ recompute สดตอนอนุมัติอีกต่อไป
-	budgetYear, err := GetBudgetYear(r.db, time.Now())
+	// 🚩 แก้ (2026-08-13): ล็อกปีงบประมาณของคำขอไว้ตั้งแต่ตอนยื่น ไม่ recompute ตอนอนุมัติ
+	// (ดูคอมเมนต์ที่คอลัมน์ budget_year ใน init_db.sql)
+	// ยึดตาม "วันที่เริ่มลา" (dateFrom) ไม่ใช่วันที่กดส่งคำขอ — ปีงบของการลาต้องผูกกับวันที่
+	// ลาจริง ไม่ใช่วันที่ยื่นเรื่อง (ยื่นล่วงหน้าข้ามรอบปีงบได้)
+	// ⚠️ ข้อจำกัดที่ยังเหลือ: ถ้าคำขอเดียวคร่อม 2 ปีงบ (เช่น 20 ต.ค. – 10 พ.ย. เมื่อตัดรอบ
+	// 1 พ.ย.) ตอนนี้ยังหักโควตาลงปีเดียวคือปีของ dateFrom ทั้งก้อน ยังไม่ได้แยกหักตามปี
+	budgetYear, err := GetBudgetYear(r.db, dateFrom)
 	if err != nil {
 		return 0, errors.New("ไม่สามารถคำนวณปีงบประมาณได้")
 	}

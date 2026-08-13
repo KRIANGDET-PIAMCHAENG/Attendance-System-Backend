@@ -33,8 +33,17 @@ func (h *ConfigHandler) GetBudgetYear(c *gin.Context) {
 }
 
 // UpdateBudgetYear: PUT /system/config/budget_year/update
+//
+// 🚩 (2026-08-13) รับ field "apply-mode" เพิ่ม เพื่อให้ admin เลือกได้ว่าจะให้วันตัดรอบใหม่
+// มีผลกับปีงบปัจจุบันเลยหรือเริ่มปีถัดไป (ปีงบที่ผ่านไปแล้วไม่ถูกแตะทั้ง 2 กรณี)
+//
+//	"next"    (default) = ไม่แตะปีงบปัจจุบัน เริ่มใช้ปีถัดไป
+//	"current"           = ปิดปีงบปัจจุบันที่วันตัดรอบใหม่ทันที (ปีนั้นจะสั้น/ยาวกว่า 12 เดือน)
 func (h *ConfigHandler) UpdateBudgetYear(c *gin.Context) {
-	var req entity.ConfigBudgetYear
+	var req struct {
+		entity.ConfigBudgetYear
+		ApplyMode string `json:"apply-mode"`
+	}
 
 	// 1. รับค่า JSON
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -52,13 +61,28 @@ func (h *ConfigHandler) UpdateBudgetYear(c *gin.Context) {
 		return
 	}
 
+	mode := req.ApplyMode
+	if mode == "" {
+		mode = "next"
+	}
+	if mode != "next" && mode != "current" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid apply-mode (next|current)"})
+		return
+	}
+
 	// 3. บันทึกลง DB
-	if err := h.repo.SaveConfig("budget_year", req); err != nil {
+	if err := h.repo.SaveConfig("budget_year", req.ConfigBudgetYear); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update config"})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "Budget year updated successfully", "data": req})
+	// 4. ปรับขอบเขตปีงบตามโหมดที่เลือก (ปีเก่าไม่ถูกแตะเสมอ)
+	if err := h.repo.ApplyBudgetYearChange(mode); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to apply budget year change", "details": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Budget year updated successfully", "data": req.ConfigBudgetYear, "apply-mode": mode})
 }
 
 // ... (โค้ดเดิม) ...
