@@ -328,7 +328,11 @@ CREATE TABLE public.leave_requests (
     remark text,
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
     signature_path character varying(255),
-    status character varying(20) DEFAULT 'pending'::character varying
+    status character varying(20) DEFAULT 'pending'::character varying,
+    -- 🚩 แก้ (2026-08-13): บันทึกปีงบประมาณไว้ ณ ตอนยื่นคำขอ แทนที่จะคำนวณสดตอนอนุมัติ
+    -- (GetBudgetYear อ่าน config วันตัดรอบสดทุกครั้ง — ถ้า admin เปลี่ยน config ระหว่างที่
+    -- คำขอค้างอนุมัติอยู่ ปีงบจะถูกตีความใหม่ผิดจากตอนยื่น) nullable เพื่อไม่กระทบ record เก่า
+    budget_year integer
 );
 
 

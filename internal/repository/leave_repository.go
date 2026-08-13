@@ -64,13 +64,20 @@ func (r *UserRepo) SaveLeaveRequest(userID string, req CreateLeaveRequest, signa
 		return 0, errors.New("invalid date-to format")
 	}
 
+	// 🚩 แก้ (2026-08-13): คำนวณปีงบประมาณ ณ ตอนยื่นคำขอครั้งเดียว แล้วบันทึกลงไปเลย
+	// (ดูคอมเมนต์ที่คอลัมน์ budget_year ใน init_db.sql) — ไม่ recompute สดตอนอนุมัติอีกต่อไป
+	budgetYear, err := GetBudgetYear(r.db, time.Now())
+	if err != nil {
+		return 0, errors.New("ไม่สามารถคำนวณปีงบประมาณได้")
+	}
+
 	// 🌟 เพิ่มคอลัมน์ signature_path เข้าไปใน SQL
 	sql := `
 		INSERT INTO leave_requests (
-			user_id, leave_type, date_from, date_to, 
-			from_date_morning, to_date_morning, remark, signature_path
-		) 
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) 
+			user_id, leave_type, date_from, date_to,
+			from_date_morning, to_date_morning, remark, signature_path, budget_year
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING id
 	`
 
@@ -84,6 +91,7 @@ func (r *UserRepo) SaveLeaveRequest(userID string, req CreateLeaveRequest, signa
 		req.ToDateMorning,
 		req.Remark,
 		signaturePath,
+		budgetYear,
 	).Scan(&id).Error; err != nil {
 		return 0, err
 	}

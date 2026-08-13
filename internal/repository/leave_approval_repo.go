@@ -453,6 +453,7 @@ func (r *LeaveApprovalRepo) ApproveRejectRequest(managerID string, reqID int, st
             FromDateMorning bool      `gorm:"column:from_date_morning"`
             ToDateMorning   bool      `gorm:"column:to_date_morning"`
             Status          string    `gorm:"column:status"`
+            BudgetYear      *int      `gorm:"column:budget_year"`
         }
         if err := tx.Table("leave_requests").Where("id = ?", reqID).First(&oldReq).Error; err != nil {
             return err
@@ -501,7 +502,16 @@ func (r *LeaveApprovalRepo) ApproveRejectRequest(managerID string, reqID int, st
             leaveDays := CalculateLeaveDays(tx, oldReq.DateFrom, oldReq.DateTo, oldReq.FromDateMorning, oldReq.ToDateMorning)
 
             // ค. หาปีงบประมาณ
-            budgetYear, _ := GetBudgetYear(tx, oldReq.DateFrom)
+            // 🚩 แก้ (2026-08-13): ใช้ค่าที่บันทึกไว้ตอนยื่นคำขอ (budget_year) แทนการ recompute
+            // สดจาก config ปัจจุบัน — ถ้า admin เปลี่ยนวันตัดรอบปีงบระหว่างที่คำขอนี้ค้างอนุมัติ
+            // อยู่ จะไม่ทำให้ปีงบของคำขอนี้ถูกตีความใหม่ผิดจากตอนยื่น (fallback ไป compute สด
+            // เฉพาะ record เก่าก่อนมีคอลัมน์นี้ ที่ budget_year เป็น null เท่านั้น)
+            var budgetYear int
+            if oldReq.BudgetYear != nil {
+                budgetYear = *oldReq.BudgetYear
+            } else {
+                budgetYear, _ = GetBudgetYear(tx, oldReq.DateFrom)
+            }
 
             // ง. อัปเดตตาราง leave_balances (บวกวันลาสะสมเพิ่มเข้าไป)
             // 🚩 แก้ (2026-08-12): เดิมเช็คแค่ .Error ซึ่ง GORM ไม่ error ถ้า WHERE ไม่เจอแถวเลย (UPDATE 0 แถว
