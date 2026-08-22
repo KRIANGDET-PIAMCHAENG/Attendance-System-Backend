@@ -43,12 +43,17 @@ func (r *HolidayRepo) SyncHolidays(holidays []HolidayData) error {
 		// 🚩 แก้: ON CONFLICT DO UPDATE แทน DO NOTHING — ถ้า BOT แก้ description/year ของวันหยุดที่เคย sync
 		// ไปแล้ว ให้อัปเดตตาม (เดิมค้างค่าเก่าตลอดไปเงียบๆ). ไม่ลบแถวที่ BOT ยกเลิกออกอัตโนมัติ (เสี่ยงเกินไป
 		// เพราะแยกไม่ออกว่าแถวไหนมาจาก BOT จริงๆ vs แอดมินเพิ่มเอง — ต้องลบด้วยมือถ้าจำเป็น)
+		// 🚩 (2026-08-22) is_working_day: BOT API เป็น "วันหยุดสถาบันการเงิน" ซึ่งมีบางวัน
+		// ที่องค์กรเราทำงานตามปกติ (เช่น วันแรงงานแห่งชาติ ธนาคารหยุดแต่เราไม่หยุด)
+		// ตั้งค่าเริ่มต้นจาก description ตอน insert แต่ ON CONFLICT จะไม่ทับค่าเดิม
+		// เพื่อให้แอดมินแก้เองแล้วการ sync รอบถัดไปไม่ล้างทิ้ง
 		sql := `
-			INSERT INTO company_holidays (holiday_date, description, year)
-			VALUES ($1, $2, $3)
+			INSERT INTO company_holidays (holiday_date, description, year, is_working_day)
+			VALUES ($1, $2, $3, $4)
 			ON CONFLICT (holiday_date) DO UPDATE SET description = EXCLUDED.description, year = EXCLUDED.year
 		`
-		if err := r.db.Exec(sql, h.Date, h.Description, h.Year).Error; err != nil {
+		isWorkingDay := h.Description == "วันแรงงานแห่งชาติ"
+		if err := r.db.Exec(sql, h.Date, h.Description, h.Year, isWorkingDay).Error; err != nil {
 			log.Println("Error inserting holiday:", err)
 		}
 	}

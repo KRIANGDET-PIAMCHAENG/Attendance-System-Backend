@@ -108,4 +108,7 @@ type CompanyHoliday struct {
 	HolidayDate time.Time `gorm:"column:holiday_date"`
 	Description string    `gorm:"column:description"`
 	Year        int       `gorm:"column:year"`
+	// 🚩 (2026-08-22) วันที่อยู่ในตารางวันหยุด แต่องค์กรทำงานตามปกติ (เช่น วันแรงงาน
+	// ซึ่ง BOT API นับเป็นวันหยุดสถาบันการเงิน แต่มหาวิทยาลัยไม่หยุด)
+	IsWorkingDay bool `gorm:"column:is_working_day"`
 }

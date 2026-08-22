@@ -463,7 +463,9 @@ func (r *PersonnelRepo) GetWorkingHoursStatistic(managerID, personnelID string) 
 	endOfMonth := time.Date(currentYear, currentMonth, daysInMonth, 0, 0, 0, 0, time.Local)
 
 	var holidays []time.Time
-	r.db.Table("company_holidays").Select("holiday_date").Pluck("holiday_date", &holidays)
+	// 🚩 (2026-08-22) ข้ามวันที่ตั้ง is_working_day (องค์กรทำงานปกติ) ไม่ให้ถูกมองเป็นวันหยุด
+	r.db.Table("company_holidays").Where("COALESCE(is_working_day, false) = false").
+		Select("holiday_date").Pluck("holiday_date", &holidays)
 	holidayMap := make(map[string]bool)
 	for _, h := range holidays {
 		holidayMap[h.Format("2006-01-02")] = true
@@ -845,9 +847,10 @@ func (r *PersonnelRepo) GetPersonnelStatistic(managerID, personnelID string, tar
 
 	// 4. 🏖️ โหลดวันหยุดบริษัท/ราชการ
 	var holidays []time.Time
+	// 🚩 (2026-08-22) ข้ามวันที่ตั้ง is_working_day (องค์กรทำงานปกติ เช่น วันแรงงาน)
 	r.db.Table("company_holidays").
 		Select("holiday_date").
-		Where("holiday_date >= ? AND holiday_date <= ?", startDate, endDate).
+		Where("holiday_date >= ? AND holiday_date <= ? AND COALESCE(is_working_day, false) = false", startDate, endDate).
 		Pluck("holiday_date", &holidays)
 
 	holidayMap := make(map[string]bool)

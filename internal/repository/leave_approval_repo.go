@@ -400,8 +400,10 @@ func (r *LeaveApprovalRepo) GetRequestDetail(managerID string, reqID int, baseUR
 // มีผลเฉพาะคำขอใหม่ที่อนุมัติจากนี้ไป — ไม่ recalculate leave_balances เก่าที่ approved ไปแล้ว (ตามที่ยืนยัน)
 func CalculateLeaveDays(db *gorm.DB, from, to time.Time, fromAM, toAM bool) float64 {
     var holidays []time.Time
+    // 🚩 (2026-08-22) ไม่นับวันที่ตั้ง is_working_day ไว้ (เช่น วันแรงงาน ที่องค์กรทำงานปกติ)
+    // เดิมข้ามทุกแถวใน company_holidays ทำให้ลาคร่อมวันแรงงานไม่ถูกหักโควตา
     db.Table("company_holidays").
-        Where("holiday_date >= ? AND holiday_date <= ?", from, to).
+        Where("holiday_date >= ? AND holiday_date <= ? AND COALESCE(is_working_day, false) = false", from, to).
         Pluck("holiday_date", &holidays)
     holidayMap := make(map[string]bool)
     for _, h := range holidays {

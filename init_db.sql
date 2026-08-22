@@ -168,7 +168,12 @@ CREATE TABLE public.company_holidays (
     id integer NOT NULL,
     holiday_date date NOT NULL,
     description character varying(255) NOT NULL,
-    year integer NOT NULL
+    year integer NOT NULL,
+    -- 🚩 เพิ่ม (2026-08-22): วันที่อยู่ในตารางวันหยุดราชการ แต่องค์กร "ทำงานตามปกติ"
+    -- (เช่น วันแรงงานแห่งชาติ) เดิม logic นี้ hardcode เทียบ description ไว้ที่เดียว
+    -- ใน CheckHoliday() ทำให้จุดอื่น (คำนวณวันลา/หน้าสถิติ) ยังมองเป็นวันหยุด
+    -- -> ลาคร่อมวันแรงงานไม่ถูกหักโควตา และไม่ถูกนับว่าขาดงานด้วย
+    is_working_day boolean DEFAULT false
 );
 
 
