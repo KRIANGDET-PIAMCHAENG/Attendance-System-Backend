@@ -1,0 +1,4 @@
+services:
+  api:
+    build: .
+    image: attendance_api_local

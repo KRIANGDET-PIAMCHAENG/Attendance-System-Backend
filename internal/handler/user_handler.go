@@ -17,11 +17,49 @@ import(
 )
 
 type UserHandler struct {
-	repo *repository.UserRepo
+	repo     *repository.UserRepo
+	sessions *repository.SessionRepo
 }
 
-func NewUserHandler(repo *repository.UserRepo) *UserHandler {
-	return &UserHandler{repo: repo}
+func NewUserHandler(repo *repository.UserRepo, sessions *repository.SessionRepo) *UserHandler {
+	return &UserHandler{repo: repo, sessions: sessions}
+}
+
+// deviceInfoOf แยกว่า request มาจากเว็บหรือแอป — ใช้ตั้งอายุ refresh token
+// (เว็บสั้นกว่าเพราะเสี่ยง XSS มากกว่า) และโชว์ในหน้า "อุปกรณ์ที่ลงชื่อเข้าใช้"
+func deviceInfoOf(c *gin.Context) string {
+	if d := c.GetHeader("X-Client-Platform"); d != "" {
+		return d
+	}
+	return "unknown"
+}
+
+// refreshTokenFrom อ่าน refresh token จาก cookie ก่อน (ฝั่งเว็บ ซึ่ง JS อ่านไม่ได้
+// = ปลอดภัยกว่า) ถ้าไม่มีค่อยดูใน body (ฝั่งแอป ซึ่งเก็บใน secure storage ของ OS)
+func refreshTokenFrom(c *gin.Context, bodyToken string) string {
+	if ck, err := c.Cookie(refreshCookieName); err == nil && ck != "" {
+		return ck
+	}
+	return bodyToken
+}
+
+const refreshCookieName = "refresh_token"
+
+// setRefreshCookieIfWeb ตั้ง httpOnly cookie ให้เฉพาะ client ที่เป็นเว็บ
+// httpOnly = JavaScript อ่านไม่ได้ -> XSS ขโมย refresh token ไปไม่ได้
+// (ฝั่งแอปไม่ต้องใช้ cookie เพราะเก็บใน Keychain/Keystore ซึ่งปลอดภัยกว่าอยู่แล้ว)
+func setRefreshCookieIfWeb(c *gin.Context, token string) {
+	if deviceInfoOf(c) != "web" {
+		return
+	}
+	secure := c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https"
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(refreshCookieName, token, int(repository.RefreshTTLWeb.Seconds()), "/", "", secure, true)
+}
+
+func clearRefreshCookie(c *gin.Context) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(refreshCookieName, "", -1, "/", "", false, true)
 }
 
 // isAdminCaller เช็คว่า user ที่ login อยู่ (จาก JWT) มี role_type "admin" หรือไม่
@@ -91,19 +129,23 @@ func (h *UserHandler) LoginWithGoogle(c *gin.Context) {
 		// ไม่ return error เพื่อให้ Login ต่อได้
 	}
 
-	// 5. Generate JWT Token
-	// 🚩 ส่ง roles (ที่เป็น []string) เข้าไปแทน string ตัวเดียว
-	myToken, err := utils.GenerateToken(userInfo.Role, userInfo.UserID)
-    if err != nil {
-        c.JSON(500, gin.H{"error": "Internal server error: token generation failed"})
-        return
-    }
+	// 5. ออก access + refresh token
+	// 🚩 (2026-08-22) ทุก login method ต้องจบที่ IssueTokenPair ตัวนี้ — เพิ่มวิธี login
+	// ใหม่ในอนาคต (KU SSO / LDAP) แค่เรียกตัวนี้ตอนท้าย ไม่ต้องแตะ logic session เลย
+	pair, err := h.sessions.IssueTokenPair(userInfo.UserID, userInfo.Role, deviceInfoOf(c))
+	if err != nil {
+		c.JSON(500, gin.H{"error": "Internal server error: token generation failed"})
+		return
+	}
 
 	// 6. ส่ง Response กลับไปให้ Frontend
 	// เราอัปเดต picture ใน DB แล้ว ดังนั้นค่าใน userInfo.Picture (ถ้า Get มาใหม่) ก็น่าจะอัปเดตแล้ว
 	// หรือจะส่ง googleUser.Picture กลับไปให้เลยก็ได้เพื่อความสดใหม่
+	setRefreshCookieIfWeb(c, pair.RefreshToken)
 	c.JSON(200, gin.H{
-		"access_token": myToken,
+		"access_token":  pair.AccessToken,
+		"refresh_token": pair.RefreshToken,
+		"expires_in":    pair.ExpiresIn,
 		"user": gin.H{
 			"user_id": userInfo.UserID,
 			"name":    userInfo.Name,
@@ -117,8 +159,71 @@ func (h *UserHandler) LoginWithGoogle(c *gin.Context) {
 
 
 
+// Refresh: POST /auth/refresh (ไม่ต้องมี access token — ใช้ refresh token อย่างเดียว)
+//
+// 🚩 (2026-08-22) หัวใจของระบบ session ใหม่: access token หมดอายุทุก 15 นาที
+// client จะเรียกอันนี้ต่ออายุเงียบๆ ผู้ใช้ไม่ต้องล็อกอินใหม่ทุก 24 ชม. เหมือนเดิม
+func (h *UserHandler) Refresh(c *gin.Context) {
+	var body struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	_ = c.ShouldBindJSON(&body) // ฝั่งเว็บไม่มี body (ใช้ cookie) — ไม่ error
+
+	token := refreshTokenFrom(c, body.RefreshToken)
+
+	pair, err := h.sessions.Rotate(token, deviceInfoOf(c))
+	if err != nil {
+		clearRefreshCookie(c)
+		status := http.StatusUnauthorized
+		if errors.Is(err, repository.ErrRefreshReused) {
+			// ตรวจพบใช้ token ซ้ำ = โดนขโมย ทุก session ถูกเพิกถอนไปแล้ว
+			status = http.StatusForbidden
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+
+	setRefreshCookieIfWeb(c, pair.RefreshToken)
+	c.JSON(200, gin.H{
+		"access_token":  pair.AccessToken,
+		"refresh_token": pair.RefreshToken,
+		"expires_in":    pair.ExpiresIn,
+	})
+}
+
 func (h *UserHandler) Logout(c *gin.Context) {
-   c.JSON(200,gin.H{"status" : "logout ok"})
+	// 🚩 (2026-08-22) เดิม logout ไม่ทำอะไรเลยฝั่ง server — token ที่ออกไปแล้วยังใช้ได้
+	// จนหมดอายุ ตอนนี้เพิกถอน refresh token จริง ทำให้ต่ออายุไม่ได้อีก
+	var body struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	_ = c.ShouldBindJSON(&body)
+
+	if token := refreshTokenFrom(c, body.RefreshToken); token != "" {
+		_ = h.sessions.Revoke(token)
+	}
+	clearRefreshCookie(c)
+	c.JSON(200, gin.H{"status": "logout ok"})
+}
+
+// GetActiveSessions: GET /api/sessions — หน้า "อุปกรณ์ที่ลงชื่อเข้าใช้"
+func (h *UserHandler) GetActiveSessions(c *gin.Context) {
+	sessions, err := h.sessions.ActiveSessions(c.GetString("user_id"))
+	if err != nil {
+		c.JSON(500, gin.H{"error": "ไม่สามารถดึงรายการอุปกรณ์ได้"})
+		return
+	}
+	c.JSON(200, gin.H{"data": sessions})
+}
+
+// LogoutAllDevices: POST /api/sessions/revoke_all — ออกจากระบบทุกอุปกรณ์
+func (h *UserHandler) LogoutAllDevices(c *gin.Context) {
+	if err := h.sessions.RevokeAllForUser(c.GetString("user_id")); err != nil {
+		c.JSON(500, gin.H{"error": "ไม่สามารถออกจากระบบทุกอุปกรณ์ได้"})
+		return
+	}
+	clearRefreshCookie(c)
+	c.JSON(200, gin.H{"status": "revoked"})
 }
 
 func (h *UserHandler) GetUserInfo(c *gin.Context) {

@@ -45,7 +45,8 @@ func main() {
 
 	// 2. Setup Layers (Dependency Injection)
 	userRepo := repository.NewUserRepo(db)
-	userHdl := handler.NewUserHandler(userRepo)
+	sessionRepo := repository.NewSessionRepo(db)
+	userHdl := handler.NewUserHandler(userRepo, sessionRepo)
 
 	configRepo := repository.NewConfigRepo(db)
 	configHdl := handler.NewConfigHandler(configRepo)
@@ -112,13 +113,17 @@ func main() {
 	{
 		// หน้าด่านรับ Access Token จาก Google เพื่อแลก JWT ของเรา
 		auth.POST("/google", userHdl.LoginWithGoogle)
+
+		// ต่ออายุ access token — ไม่ต้องมี access token (ใช้ refresh token อย่างเดียว)
+		// เลยต้องอยู่นอก JWTMiddleware
+		auth.POST("/refresh", userHdl.Refresh)
+		auth.POST("/logout", userHdl.Logout)
 	}
 
-	logout := r.Group("/auth")
-	logout.Use(middleware.JWTMiddleware())
-	{
-		logout.POST("/logout", userHdl.Logout)
-	}
+	// 🚩 (2026-08-22) logout ย้ายออกจาก JWTMiddleware — refresh token คือหลักฐานยืนยัน
+	// ตัวตนอยู่แล้ว และตอนที่ผู้ใช้กด logout จริง access token มักหมดอายุไปแล้ว
+	// ถ้าบังคับต้องมี access token ที่ยัง valid จะเพิกถอน refresh token ไม่ได้เลย
+	// (ค้างใช้ได้จนหมดอายุตามธรรมชาติ)
 
 	profile := r.Group("/profile")
 	profile.Use(middleware.JWTMiddleware())
@@ -130,6 +135,10 @@ func main() {
 	api.Use(middleware.JWTMiddleware())
 	{
 		api.GET("/init", userHdl.InitInfo)
+
+		// อุปกรณ์ที่ลงชื่อเข้าใช้ / ออกจากระบบทุกอุปกรณ์
+		api.GET("/sessions", userHdl.GetActiveSessions)
+		api.POST("/sessions/revoke_all", userHdl.LogoutAllDevices)
 		api.GET("/server-time", userHdl.GetServerTime)
 
 		attendance := api.Group("/attendance")

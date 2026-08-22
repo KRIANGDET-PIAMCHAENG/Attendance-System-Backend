@@ -276,6 +276,37 @@ ALTER SEQUENCE public.leave_attachments_id_seq OWNED BY public.leave_attachments
 
 
 --
+-- Name: refresh_tokens; Type: TABLE; Schema: public; Owner: postgres
+--
+-- 🚩 เพิ่ม (2026-08-22): ระบบ session แบบ access + refresh token
+-- access token (JWT) อายุสั้น 15 นาที แนบไปทุก request / refresh token อายุยาว
+-- ใช้ขอ access ใหม่เงียบๆ ผู้ใช้จึงไม่โดนเตะออกทุก 24 ชม. เหมือนเดิม
+-- เก็บเป็น hash (ไม่ใช่ตัวจริง) เหมือน password และเป็น random string ไม่ใช่ JWT
+-- เพื่อให้ "เพิกถอนได้จริง" (JWT เพิกถอนไม่ได้ ใครถือก็ใช้ได้จนหมดอายุ)
+--
+
+CREATE TABLE public.refresh_tokens (
+    id uuid NOT NULL,
+    user_id character varying(50) NOT NULL,
+    token_hash character varying(64) NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    revoked_at timestamp with time zone,
+    rotated_at timestamp with time zone,
+    device_info character varying(255),
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+
+ALTER TABLE public.refresh_tokens OWNER TO postgres;
+
+ALTER TABLE ONLY public.refresh_tokens
+    ADD CONSTRAINT refresh_tokens_pkey PRIMARY KEY (id);
+
+CREATE UNIQUE INDEX refresh_tokens_token_hash_idx ON public.refresh_tokens USING btree (token_hash);
+CREATE INDEX refresh_tokens_user_id_idx ON public.refresh_tokens USING btree (user_id);
+
+
+--
 -- Name: budget_years; Type: TABLE; Schema: public; Owner: postgres
 --
 -- 🚩 เพิ่ม (2026-08-13): เก็บ "ขอบเขตจริง" ของแต่ละปีงบประมาณไว้เป็นข้อมูล แทนที่จะ

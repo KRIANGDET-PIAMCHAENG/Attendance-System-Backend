@@ -26,13 +26,21 @@ func getSecretKey() []byte {
 	return []byte(secret)
 }
 
+// AccessTokenTTL อายุของ access token
+//
+// 🚩 แก้ (2026-08-22): เดิม 24 ชม. — token หลุดแล้วใช้ได้ยาว และเพิกถอนไม่ได้เลย
+// (JWT ไม่มีสถานะฝั่ง server) ตอนนี้มี refresh token ต่ออายุให้เงียบๆ แล้ว จึงย่น
+// ให้สั้นได้ ความเสียหายตอน token หลุดลดลงมาก ผู้ใช้ก็ไม่รู้สึกอะไรเพราะไม่ต้อง
+// ล็อกอินใหม่ (ดู internal/repository/session_repo.go)
+const AccessTokenTTL = 15 * time.Minute
+
 // GenerateToken สร้าง Token ใหม่
 func GenerateToken(roles []string, id string) (string, error) {
 	claims := MyCustomClaims{
 		UserID: id,
 		Roles:  roles,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(AccessTokenTTL)),
 			Issuer:    "my-app",
 		},
 	}
