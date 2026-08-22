@@ -73,18 +73,37 @@ type AttendanceRecord struct {
 	CheckOut *string   `gorm:"column:check_out"` // 🚩 เปลี่ยนเป็น *string
 }
 
-func (r *UserRepo) GetAttendanceHistory(userID string) ([]AttendanceRecord, error) {
+// GetAttendanceHistory ดึงประวัติการเข้างาน
+//
+// 🚩 (2026-08-22) รองรับ limit/offset — เดิมดึงทุกแถวตั้งแต่วันแรกที่เริ่มใช้ระบบ
+// ส่งกลับทีเดียวหมด ทำให้หน้าประวัติกระตุกหนักตอนเปิด (payload ใหญ่ + สร้าง widget
+// เป็นร้อย) ตาราง attendance มี 1 แถวต่อ 1 วันอยู่แล้ว จึงแบ่งหน้าตรงนี้ได้เลย
+// limit <= 0 = ดึงทั้งหมด (ให้จุดที่เรียกแบบเดิมยังทำงานได้)
+func (r *UserRepo) GetAttendanceHistory(userID string, limit, offset int) ([]AttendanceRecord, error) {
 	var records []AttendanceRecord
-	
+
 	sql := `
-		SELECT date, check_in, check_out 
-		FROM attendance 
-		WHERE user_id = $1 
+		SELECT date, check_in, check_out
+		FROM attendance
+		WHERE user_id = $1
 		ORDER BY date DESC
 	`
-	
-	err := r.db.Raw(sql, userID).Scan(&records).Error
+	args := []interface{}{userID}
+
+	if limit > 0 {
+		sql += " LIMIT $2 OFFSET $3"
+		args = append(args, limit, offset)
+	}
+
+	err := r.db.Raw(sql, args...).Scan(&records).Error
 	return records, err
+}
+
+// CountAttendanceHistory จำนวนแถวทั้งหมด — ให้ frontend รู้ว่าโหลดครบหรือยัง
+func (r *UserRepo) CountAttendanceHistory(userID string) (int64, error) {
+	var count int64
+	err := r.db.Table("attendance").Where("user_id = ?", userID).Count(&count).Error
+	return count, err
 }
 
 type LeaveHistory struct {

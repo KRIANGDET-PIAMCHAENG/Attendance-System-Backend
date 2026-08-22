@@ -638,8 +638,19 @@ func getThaiDOW(d time.Weekday) string {
 func (h *UserHandler) GetMyAttendanceHistory(c *gin.Context) {
 	userID := c.MustGet("user_id").(string)
 
+	// 🚩 (2026-08-22) แบ่งหน้า — เดิมส่งประวัติทั้งหมดทีเดียว หน้าประวัติเลยกระตุกหนัก
+	// ไม่ส่ง limit มา = ดึงทั้งหมด (client เก่ายังทำงานได้เหมือนเดิม)
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	offset, _ := strconv.Atoi(c.Query("offset"))
+	if limit < 0 {
+		limit = 0
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
 	// 1. ดึงข้อมูลจากตาราง attendance (ข้อมูลการสแกนนิ้ว)
-	records, err := h.repo.GetAttendanceHistory(userID)
+	records, err := h.repo.GetAttendanceHistory(userID, limit, offset)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error"})
 		return
@@ -727,7 +738,18 @@ func (h *UserHandler) GetMyAttendanceHistory(c *gin.Context) {
 		result = []ResponseItem{}
 	}
 
-	c.JSON(http.StatusOK, result)
+	// ไม่ได้ขอแบ่งหน้า -> ส่ง array ดิบเหมือนเดิม (ไม่ทำ client เก่าพัง)
+	if limit <= 0 {
+		c.JSON(http.StatusOK, result)
+		return
+	}
+
+	total, _ := h.repo.CountAttendanceHistory(userID)
+	c.JSON(http.StatusOK, gin.H{
+		"data":     result,
+		"total":    total,
+		"has-more": int64(offset+len(records)) < total,
+	})
 }
 
 // [NEW] ฟังก์ชันเช็คสถานะ Check-In/Check-Out ของวันนี้ (เวอร์ชันเวลาไทย)
