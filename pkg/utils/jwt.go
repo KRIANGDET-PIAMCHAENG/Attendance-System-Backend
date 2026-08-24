@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"log"
 	"os"
 	"time"
 
@@ -15,14 +16,23 @@ type MyCustomClaims struct {
 }
 
 // 🚩 ฟังก์ชันช่วยอ่าน Secret Key (เพื่อให้อ่านค่าหลังจากโหลด .env แล้ว)
+// ไม่มี fallback secret ฝังในซอร์สแล้ว — main.go เช็คตอน startup ว่าต้องตั้ง JWT_SECRET ไว้ก่อนเสมอ
+// (log.Fatal ตรงนี้เป็น safety net เผื่อมีจุดเรียกอื่นที่ข้าม main.go ไป)
 func getSecretKey() []byte {
 	secret := os.Getenv("JWT_SECRET")
 	if secret == "" {
-		// กรณีลืมตั้งใน .env ให้ใช้ค่า Default นี้ (ค่าเดียวกับที่คุณส่งมา)
-		return []byte("R1clvDeLZgp5knHvm0WLkBvqMD51khuRBzw1BTjXjH8=")
+		log.Fatal("❌ Error: JWT_SECRET is not set in env")
 	}
 	return []byte(secret)
 }
+
+// AccessTokenTTL อายุของ access token
+//
+// 🚩 แก้ (2026-08-22): เดิม 24 ชม. — token หลุดแล้วใช้ได้ยาว และเพิกถอนไม่ได้เลย
+// (JWT ไม่มีสถานะฝั่ง server) ตอนนี้มี refresh token ต่ออายุให้เงียบๆ แล้ว จึงย่น
+// ให้สั้นได้ ความเสียหายตอน token หลุดลดลงมาก ผู้ใช้ก็ไม่รู้สึกอะไรเพราะไม่ต้อง
+// ล็อกอินใหม่ (ดู internal/repository/session_repo.go)
+const AccessTokenTTL = 15 * time.Minute
 
 // GenerateToken สร้าง Token ใหม่
 func GenerateToken(roles []string, id string) (string, error) {
@@ -30,7 +40,7 @@ func GenerateToken(roles []string, id string) (string, error) {
 		UserID: id,
 		Roles:  roles,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(AccessTokenTTL)),
 			Issuer:    "my-app",
 		},
 	}

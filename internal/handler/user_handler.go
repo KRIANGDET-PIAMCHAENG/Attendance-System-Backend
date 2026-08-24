@@ -1,9 +1,10 @@
 package handler
 
 import(
+    "errors"
     "log"
 	"net/http"
-	"my-app/internal/repository" 
+	"my-app/internal/repository"
 	"github.com/gin-gonic/gin"
 	"my-app/pkg/utils"
 	"fmt"
@@ -16,11 +17,73 @@ import(
 )
 
 type UserHandler struct {
-	repo *repository.UserRepo 
+	repo     *repository.UserRepo
+	sessions *repository.SessionRepo
 }
 
-func NewUserHandler(repo *repository.UserRepo) *UserHandler {
-	return &UserHandler{repo: repo}
+func NewUserHandler(repo *repository.UserRepo, sessions *repository.SessionRepo) *UserHandler {
+	return &UserHandler{repo: repo, sessions: sessions}
+}
+
+// deviceInfoOf แยกว่า request มาจากเว็บหรือแอป — ใช้ตั้งอายุ refresh token
+// (เว็บสั้นกว่าเพราะเสี่ยง XSS มากกว่า) และโชว์ในหน้า "อุปกรณ์ที่ลงชื่อเข้าใช้"
+func deviceInfoOf(c *gin.Context) string {
+	if d := c.GetHeader("X-Client-Platform"); d != "" {
+		return d
+	}
+	return "unknown"
+}
+
+// refreshTokenFrom อ่าน refresh token จาก cookie ก่อน (ฝั่งเว็บ ซึ่ง JS อ่านไม่ได้
+// = ปลอดภัยกว่า) ถ้าไม่มีค่อยดูใน body (ฝั่งแอป ซึ่งเก็บใน secure storage ของ OS)
+func refreshTokenFrom(c *gin.Context, bodyToken string) string {
+	if ck, err := c.Cookie(refreshCookieName); err == nil && ck != "" {
+		return ck
+	}
+	return bodyToken
+}
+
+const refreshCookieName = "refresh_token"
+
+// setRefreshCookieIfWeb ตั้ง httpOnly cookie ให้เฉพาะ client ที่เป็นเว็บ
+// httpOnly = JavaScript อ่านไม่ได้ -> XSS ขโมย refresh token ไปไม่ได้
+// (ฝั่งแอปไม่ต้องใช้ cookie เพราะเก็บใน Keychain/Keystore ซึ่งปลอดภัยกว่าอยู่แล้ว)
+func setRefreshCookieIfWeb(c *gin.Context, token string) {
+	if deviceInfoOf(c) != "web" {
+		return
+	}
+	secure := c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https"
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(refreshCookieName, token, int(repository.RefreshTTLWeb.Seconds()), "/", "", secure, true)
+}
+
+func clearRefreshCookie(c *gin.Context) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(refreshCookieName, "", -1, "/", "", false, true)
+}
+
+// isAdminCaller เช็คว่า user ที่ login อยู่ (จาก JWT) มี role_type "admin" หรือไม่
+func isAdminCaller(c *gin.Context) bool {
+	rolesVal, exists := c.Get("user_roles")
+	if !exists {
+		return false
+	}
+	roles, ok := rolesVal.([]string)
+	if !ok {
+		return false
+	}
+	for _, r := range roles {
+		if r == "admin" {
+			return true
+		}
+	}
+	return false
+}
+
+// restrictedRoleType เช็คว่า role_type ที่ขอสร้าง/แก้ไข เป็นระดับที่ต้องเป็น admin เท่านั้นถึงจะทำได้
+// (HR สร้าง/assign ได้เฉพาะ role_type ตำแหน่งหลัก/ตำแหน่งเพิ่มเติม เช่น "main" หรือ role_type อื่นที่ไม่ใช่ admin/hr)
+func restrictedRoleType(roleType string) bool {
+	return roleType == "admin" || roleType == "hr"
 }
 
 func (h *UserHandler) LoginWithGoogle(c *gin.Context) {
@@ -66,19 +129,23 @@ func (h *UserHandler) LoginWithGoogle(c *gin.Context) {
 		// ไม่ return error เพื่อให้ Login ต่อได้
 	}
 
-	// 5. Generate JWT Token
-	// 🚩 ส่ง roles (ที่เป็น []string) เข้าไปแทน string ตัวเดียว
-	myToken, err := utils.GenerateToken(userInfo.Role, userInfo.UserID)
-    if err != nil {
-        c.JSON(500, gin.H{"error": "Internal server error: token generation failed"})
-        return
-    }
+	// 5. ออก access + refresh token
+	// 🚩 (2026-08-22) ทุก login method ต้องจบที่ IssueTokenPair ตัวนี้ — เพิ่มวิธี login
+	// ใหม่ในอนาคต (KU SSO / LDAP) แค่เรียกตัวนี้ตอนท้าย ไม่ต้องแตะ logic session เลย
+	pair, err := h.sessions.IssueTokenPair(userInfo.UserID, userInfo.Role, deviceInfoOf(c))
+	if err != nil {
+		c.JSON(500, gin.H{"error": "Internal server error: token generation failed"})
+		return
+	}
 
 	// 6. ส่ง Response กลับไปให้ Frontend
 	// เราอัปเดต picture ใน DB แล้ว ดังนั้นค่าใน userInfo.Picture (ถ้า Get มาใหม่) ก็น่าจะอัปเดตแล้ว
 	// หรือจะส่ง googleUser.Picture กลับไปให้เลยก็ได้เพื่อความสดใหม่
+	setRefreshCookieIfWeb(c, pair.RefreshToken)
 	c.JSON(200, gin.H{
-		"access_token": myToken,
+		"access_token":  pair.AccessToken,
+		"refresh_token": pair.RefreshToken,
+		"expires_in":    pair.ExpiresIn,
 		"user": gin.H{
 			"user_id": userInfo.UserID,
 			"name":    userInfo.Name,
@@ -92,8 +159,71 @@ func (h *UserHandler) LoginWithGoogle(c *gin.Context) {
 
 
 
+// Refresh: POST /auth/refresh (ไม่ต้องมี access token — ใช้ refresh token อย่างเดียว)
+//
+// 🚩 (2026-08-22) หัวใจของระบบ session ใหม่: access token หมดอายุทุก 15 นาที
+// client จะเรียกอันนี้ต่ออายุเงียบๆ ผู้ใช้ไม่ต้องล็อกอินใหม่ทุก 24 ชม. เหมือนเดิม
+func (h *UserHandler) Refresh(c *gin.Context) {
+	var body struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	_ = c.ShouldBindJSON(&body) // ฝั่งเว็บไม่มี body (ใช้ cookie) — ไม่ error
+
+	token := refreshTokenFrom(c, body.RefreshToken)
+
+	pair, err := h.sessions.Rotate(token, deviceInfoOf(c))
+	if err != nil {
+		clearRefreshCookie(c)
+		status := http.StatusUnauthorized
+		if errors.Is(err, repository.ErrRefreshReused) {
+			// ตรวจพบใช้ token ซ้ำ = โดนขโมย ทุก session ถูกเพิกถอนไปแล้ว
+			status = http.StatusForbidden
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+
+	setRefreshCookieIfWeb(c, pair.RefreshToken)
+	c.JSON(200, gin.H{
+		"access_token":  pair.AccessToken,
+		"refresh_token": pair.RefreshToken,
+		"expires_in":    pair.ExpiresIn,
+	})
+}
+
 func (h *UserHandler) Logout(c *gin.Context) {
-   c.JSON(200,gin.H{"status" : "logout ok"})
+	// 🚩 (2026-08-22) เดิม logout ไม่ทำอะไรเลยฝั่ง server — token ที่ออกไปแล้วยังใช้ได้
+	// จนหมดอายุ ตอนนี้เพิกถอน refresh token จริง ทำให้ต่ออายุไม่ได้อีก
+	var body struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	_ = c.ShouldBindJSON(&body)
+
+	if token := refreshTokenFrom(c, body.RefreshToken); token != "" {
+		_ = h.sessions.Revoke(token)
+	}
+	clearRefreshCookie(c)
+	c.JSON(200, gin.H{"status": "logout ok"})
+}
+
+// GetActiveSessions: GET /api/sessions — หน้า "อุปกรณ์ที่ลงชื่อเข้าใช้"
+func (h *UserHandler) GetActiveSessions(c *gin.Context) {
+	sessions, err := h.sessions.ActiveSessions(c.GetString("user_id"))
+	if err != nil {
+		c.JSON(500, gin.H{"error": "ไม่สามารถดึงรายการอุปกรณ์ได้"})
+		return
+	}
+	c.JSON(200, gin.H{"data": sessions})
+}
+
+// LogoutAllDevices: POST /api/sessions/revoke_all — ออกจากระบบทุกอุปกรณ์
+func (h *UserHandler) LogoutAllDevices(c *gin.Context) {
+	if err := h.sessions.RevokeAllForUser(c.GetString("user_id")); err != nil {
+		c.JSON(500, gin.H{"error": "ไม่สามารถออกจากระบบทุกอุปกรณ์ได้"})
+		return
+	}
+	clearRefreshCookie(c)
+	c.JSON(200, gin.H{"status": "revoked"})
 }
 
 func (h *UserHandler) GetUserInfo(c *gin.Context) {
@@ -113,6 +243,12 @@ func (h *UserHandler) GetUserInfo(c *gin.Context) {
     }
 
     c.JSON(200, userInfo)
+}
+
+// GetServerTime คืนเวลาปัจจุบันของเครื่อง server เอง (UTC) — ใช้แทน third-party time API
+// ฝั่ง frontend ที่พึ่งพาไม่ได้ (timeapi.io เคยส่งเวลาผิดไปเกือบ 30 นาที)
+func (h *UserHandler) GetServerTime(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"utc": time.Now().UTC().Format(time.RFC3339)})
 }
 
 func (h *UserHandler) InitInfo(c *gin.Context) {
@@ -245,6 +381,10 @@ func (h *UserHandler) CreateUserSystem(c *gin.Context) {
 	}
 
 	if err := h.repo.CreateUserFull(req); err != nil {
+		if errors.Is(err, repository.ErrDuplicateUserID) || errors.Is(err, repository.ErrDuplicateEmail) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(500, gin.H{"error": "Failed to create user", "details": err.Error()})
 		return
 	}
@@ -365,6 +505,12 @@ func (h *UserHandler) UpdateRoleWithMembersHandler(c *gin.Context) {
 		return
 	}
 
+	// 1.1 HR แก้ role ให้เป็น admin/hr ไม่ได้ ต้องเป็น admin เท่านั้น
+	if restrictedRoleType(req.Type) && !isAdminCaller(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only admin can assign admin/hr role type"})
+		return
+	}
+
 	// 2. (Optional) รับ ID จาก URL มาทับใน Body เพื่อความชัวร์
 	idFromURL := c.Param("id")
 	if idFromURL != "" {
@@ -400,6 +546,13 @@ func (h *UserHandler) DeleteRoleHandler(c *gin.Context) {
 		return
 	}
 
+	// 🚩 HR ห้ามลบ role_type admin/hr (เหมือนสร้าง/แก้)
+	roleType, _ := h.repo.GetRoleType(req.ID)
+	if restrictedRoleType(roleType) && !isAdminCaller(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only admin can delete admin/hr role type"})
+		return
+	}
+
 	// เรียก Repo เพื่อทำการลบ
 	err := h.repo.DeleteRole(req.ID)
 	if err != nil {
@@ -423,6 +576,12 @@ func (h *UserHandler) CreateRoleHandler(c *gin.Context) {
 	// 1. รับ JSON
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	// 1.1 HR สร้าง role type admin/hr ไม่ได้ ต้องเป็น admin เท่านั้น
+	if restrictedRoleType(req.Type) && !isAdminCaller(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only admin can create admin/hr role type"})
 		return
 	}
 
@@ -479,8 +638,19 @@ func getThaiDOW(d time.Weekday) string {
 func (h *UserHandler) GetMyAttendanceHistory(c *gin.Context) {
 	userID := c.MustGet("user_id").(string)
 
+	// 🚩 (2026-08-22) แบ่งหน้า — เดิมส่งประวัติทั้งหมดทีเดียว หน้าประวัติเลยกระตุกหนัก
+	// ไม่ส่ง limit มา = ดึงทั้งหมด (client เก่ายังทำงานได้เหมือนเดิม)
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	offset, _ := strconv.Atoi(c.Query("offset"))
+	if limit < 0 {
+		limit = 0
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
 	// 1. ดึงข้อมูลจากตาราง attendance (ข้อมูลการสแกนนิ้ว)
-	records, err := h.repo.GetAttendanceHistory(userID)
+	records, err := h.repo.GetAttendanceHistory(userID, limit, offset)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error"})
 		return
@@ -568,7 +738,18 @@ func (h *UserHandler) GetMyAttendanceHistory(c *gin.Context) {
 		result = []ResponseItem{}
 	}
 
-	c.JSON(http.StatusOK, result)
+	// ไม่ได้ขอแบ่งหน้า -> ส่ง array ดิบเหมือนเดิม (ไม่ทำ client เก่าพัง)
+	if limit <= 0 {
+		c.JSON(http.StatusOK, result)
+		return
+	}
+
+	total, _ := h.repo.CountAttendanceHistory(userID)
+	c.JSON(http.StatusOK, gin.H{
+		"data":     result,
+		"total":    total,
+		"has-more": int64(offset+len(records)) < total,
+	})
 }
 
 // [NEW] ฟังก์ชันเช็คสถานะ Check-In/Check-Out ของวันนี้ (เวอร์ชันเวลาไทย)

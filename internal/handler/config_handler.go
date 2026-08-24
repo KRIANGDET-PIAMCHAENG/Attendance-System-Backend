@@ -32,9 +32,34 @@ func (h *ConfigHandler) GetBudgetYear(c *gin.Context) {
 	c.JSON(http.StatusOK, data)
 }
 
+// GetCurrentBudgetPeriod: GET /system/config/budget_year/current
+// 🚩 เพิ่ม (2026-08-13): ให้ frontend รู้ขอบเขตปีงบปัจจุบัน เพื่อจำกัดปฏิทินตอนเลือกวันลา
+// (นโยบาย: ยื่นลาได้เฉพาะภายในปีงบประมาณปัจจุบันเท่านั้น)
+func (h *ConfigHandler) GetCurrentBudgetPeriod(c *gin.Context) {
+	year, start, end, err := h.repo.GetCurrentBudgetPeriod()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "ไม่สามารถดึงขอบเขตปีงบประมาณปัจจุบันได้"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"year":       year,
+		"date-start": start.Format("2006-01-02"),
+		"date-end":   end.Format("2006-01-02"),
+	})
+}
+
 // UpdateBudgetYear: PUT /system/config/budget_year/update
+//
+// 🚩 (2026-08-13) รับ field "apply-mode" เพิ่ม เพื่อให้ admin เลือกได้ว่าจะให้วันตัดรอบใหม่
+// มีผลกับปีงบปัจจุบันเลยหรือเริ่มปีถัดไป (ปีงบที่ผ่านไปแล้วไม่ถูกแตะทั้ง 2 กรณี)
+//
+//	"next"    (default) = ไม่แตะปีงบปัจจุบัน เริ่มใช้ปีถัดไป
+//	"current"           = ปิดปีงบปัจจุบันที่วันตัดรอบใหม่ทันที (ปีนั้นจะสั้น/ยาวกว่า 12 เดือน)
 func (h *ConfigHandler) UpdateBudgetYear(c *gin.Context) {
-	var req entity.ConfigBudgetYear
+	var req struct {
+		entity.ConfigBudgetYear
+		ApplyMode string `json:"apply-mode"`
+	}
 
 	// 1. รับค่า JSON
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -52,13 +77,23 @@ func (h *ConfigHandler) UpdateBudgetYear(c *gin.Context) {
 		return
 	}
 
-	// 3. บันทึกลง DB
-	if err := h.repo.SaveConfig("budget_year", req); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update config"})
+	mode := req.ApplyMode
+	if mode == "" {
+		mode = "next"
+	}
+	if mode != "next" && mode != "current" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid apply-mode (next|current)"})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "Budget year updated successfully", "data": req})
+	// 3. บันทึก config + ปรับขอบเขตปีงบใน transaction เดียว (ถ้าปรับไม่ผ่าน config จะ rollback)
+	// ปีงบที่ผ่านไปแล้วไม่ถูกแตะเสมอ
+	if err := h.repo.SaveBudgetYearWithMode(req.ConfigBudgetYear, mode); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Budget year updated successfully", "data": req.ConfigBudgetYear, "apply-mode": mode})
 }
 
 // ... (โค้ดเดิม) ...

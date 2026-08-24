@@ -1,11 +1,37 @@
 package repository
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"gorm.io/gorm"
 	"os"
 	"time"
+
+	"my-app/internal/entity"
 )
+
+// GetLeaveSettings ดึง leave_config เฉพาะประเภทลาที่ระบุ (ใช้เช็ค required-remark/required-evidence-file/
+// request-need-signature ก่อนบันทึกใบลา — เดิม backend ไม่เช็คเลย พึ่ง frontend อย่างเดียว)
+func (r *UserRepo) GetLeaveSettings(leaveType string) (entity.LeaveSettings, error) {
+	var cfg entity.SystemConfig
+	if err := r.db.First(&cfg, "config_key = ?", "leave_config").Error; err != nil {
+		return entity.LeaveSettings{}, err
+	}
+	raw, ok := cfg.ConfigValue[leaveType]
+	if !ok {
+		return entity.LeaveSettings{}, fmt.Errorf("no leave_config entry for type %q", leaveType)
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return entity.LeaveSettings{}, err
+	}
+	var settings entity.LeaveSettings
+	if err := json.Unmarshal(b, &settings); err != nil {
+		return entity.LeaveSettings{}, err
+	}
+	return settings, nil
+}
 
 type CreateLeaveRequest struct {
 	LeaveType       string `form:"leave-type" binding:"required"`
@@ -38,13 +64,24 @@ func (r *UserRepo) SaveLeaveRequest(userID string, req CreateLeaveRequest, signa
 		return 0, errors.New("invalid date-to format")
 	}
 
+	// 🚩 แก้ (2026-08-13): ล็อกปีงบประมาณของคำขอไว้ตั้งแต่ตอนยื่น ไม่ recompute ตอนอนุมัติ
+	// (ดูคอมเมนต์ที่คอลัมน์ budget_year ใน init_db.sql)
+	// ยึดตาม "วันที่เริ่มลา" (dateFrom) ไม่ใช่วันที่กดส่งคำขอ — ปีงบของการลาต้องผูกกับวันที่
+	// ลาจริง ไม่ใช่วันที่ยื่นเรื่อง (ยื่นล่วงหน้าข้ามรอบปีงบได้)
+	// ⚠️ ข้อจำกัดที่ยังเหลือ: ถ้าคำขอเดียวคร่อม 2 ปีงบ (เช่น 20 ต.ค. – 10 พ.ย. เมื่อตัดรอบ
+	// 1 พ.ย.) ตอนนี้ยังหักโควตาลงปีเดียวคือปีของ dateFrom ทั้งก้อน ยังไม่ได้แยกหักตามปี
+	budgetYear, err := GetBudgetYear(r.db, dateFrom)
+	if err != nil {
+		return 0, errors.New("ไม่สามารถคำนวณปีงบประมาณได้")
+	}
+
 	// 🌟 เพิ่มคอลัมน์ signature_path เข้าไปใน SQL
 	sql := `
 		INSERT INTO leave_requests (
-			user_id, leave_type, date_from, date_to, 
-			from_date_morning, to_date_morning, remark, signature_path
-		) 
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) 
+			user_id, leave_type, date_from, date_to,
+			from_date_morning, to_date_morning, remark, signature_path, budget_year
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING id
 	`
 
@@ -58,6 +95,7 @@ func (r *UserRepo) SaveLeaveRequest(userID string, req CreateLeaveRequest, signa
 		req.ToDateMorning,
 		req.Remark,
 		signaturePath,
+		budgetYear,
 	).Scan(&id).Error; err != nil {
 		return 0, err
 	}
@@ -84,6 +122,39 @@ func (r *UserRepo) SaveLeaveAttachment(leaveID int, filePath string, fileName st
 }
 
 // ตรวจสอบว่ามีใบลาที่ซ้อนทับกันอยู่หรือไม่
+// ValidateLeaveWithinCurrentBudgetYear เช็คว่าช่วงวันลาอยู่ใน "ปีงบประมาณปัจจุบัน" ทั้งหมด
+//
+// 🚩 เพิ่ม (2026-08-13): เดิมไม่มีการจำกัดเลย ยื่นลาปีไหนก็ได้ (ทั้งอดีต/อนาคต) ทำให้
+//  1. คำขอที่คร่อมวันตัดรอบปีงบ ถูกหักโควตาลงปีเดียวทั้งก้อน (ยอดเพี้ยน)
+//  2. ยื่นลาปีงบอนาคตที่ยังไม่ตั้งโควตา -> ค้างอนุมัติไม่ได้
+//
+// นโยบายที่ยืนยันแล้ว: ลาได้เฉพาะภายในปีงบประมาณปัจจุบันเท่านั้น
+func (r *UserRepo) ValidateLeaveWithinCurrentBudgetYear(startDate, endDate string) error {
+	from, err := time.Parse(time.RFC3339, startDate)
+	if err != nil {
+		return errors.New("รูปแบบวันที่เริ่มต้นไม่ถูกต้อง")
+	}
+	to, err := time.Parse(time.RFC3339, endDate)
+	if err != nil {
+		return errors.New("รูปแบบวันที่สิ้นสุดไม่ถูกต้อง")
+	}
+
+	_, periodStart, periodEnd, err := GetCurrentBudgetPeriod(r.db)
+	if err != nil {
+		return errors.New("ไม่สามารถตรวจสอบปีงบประมาณปัจจุบันได้")
+	}
+
+	f := dayOnly(from)
+	t := dayOnly(to)
+	if f.Before(periodStart) || t.After(periodEnd) {
+		return fmt.Errorf(
+			"สามารถยื่นคำขอลาได้เฉพาะภายในปีงบประมาณปัจจุบันเท่านั้น (%s ถึง %s)",
+			periodStart.Format("02/01/2006"), periodEnd.Format("02/01/2006"),
+		)
+	}
+	return nil
+}
+
 func (r *UserRepo) CheckOverlappingLeave(userID string, startDate string, endDate string) (bool, error) {
 	// แปลง String เป็น time.Time ก่อน
 	reqStart, err := time.Parse(time.RFC3339, startDate)
@@ -272,6 +343,54 @@ func (r *UserRepo) GetLeaveDetail(userID string, leaveID int) (*LeaveDetailRecor
 type LeaveBalanceInfo struct {
 	DaysUsed    float64 `gorm:"column:days_used"`
 	DaysAllowed float64 `gorm:"column:days_allowed"`
+}
+
+// GetPendingLeaveDays รวมจำนวนวันลาของคำขอที่ "ยังรออนุมัติ" ของประเภทลานั้นในปีงบปัจจุบัน
+//
+// 🚩 เพิ่ม (2026-08-13): เดิมแบนเนอร์สิทธิ์ลาโชว์แค่ used ซึ่งเพิ่มตอนอนุมัติเท่านั้น
+// พนักงานยื่นค้างไว้กี่ใบก็ยังเห็น "เหลือเต็มโควตา" แล้วยื่นเกินไปเรื่อยๆ จนไปตาย
+// ตอนหัวหน้าอนุมัติ — ต้องนับคำขอที่ค้างอยู่ด้วยถึงจะสะท้อนความจริง
+// ใช้ CalculateLeaveDays ตัวเดียวกับตอนอนุมัติ (ตัดเสาร์-อาทิตย์/วันหยุด) จะได้ไม่เพี้ยนกัน
+func (r *UserRepo) GetPendingLeaveDays(userID string, leaveTypeStr string) (float64, error) {
+	budgetYear, err := GetBudgetYear(r.db, time.Now())
+	if err != nil {
+		return 0, err
+	}
+
+	var rows []struct {
+		DateFrom        time.Time `gorm:"column:date_from"`
+		DateTo          time.Time `gorm:"column:date_to"`
+		FromDateMorning bool      `gorm:"column:from_date_morning"`
+		ToDateMorning   bool      `gorm:"column:to_date_morning"`
+	}
+	if err := r.db.Table("leave_requests").
+		Select("date_from, date_to, from_date_morning, to_date_morning").
+		Where("user_id = ? AND LOWER(leave_type) = LOWER(?) AND status = ? AND budget_year = ?",
+			userID, leaveTypeStr, "pending", budgetYear).
+		Find(&rows).Error; err != nil {
+		return 0, err
+	}
+
+	total := 0.0
+	for _, row := range rows {
+		total += CalculateLeaveDays(r.db, row.DateFrom, row.DateTo, row.FromDateMorning, row.ToDateMorning)
+	}
+	return total, nil
+}
+
+// CalculateLeaveDaysFor คำนวณจำนวนวันลาจริงของช่วงวันที่ (ตัดเสาร์-อาทิตย์/วันหยุด)
+// ให้ frontend เรียกใช้แทนการคำนวณเอง — เดิม frontend นับวันปฏิทินดิบ ทำให้ตัวเลข
+// เตือน "จะเกินสิทธิ์กี่วัน" ไม่ตรงกับที่ backend หักจริงตอนอนุมัติ
+func (r *UserRepo) CalculateLeaveDaysFor(fromStr, toStr string, fromAM, toAM bool) (float64, error) {
+	from, err := time.Parse(time.RFC3339, fromStr)
+	if err != nil {
+		return 0, errors.New("รูปแบบวันที่เริ่มต้นไม่ถูกต้อง")
+	}
+	to, err := time.Parse(time.RFC3339, toStr)
+	if err != nil {
+		return 0, errors.New("รูปแบบวันที่สิ้นสุดไม่ถูกต้อง")
+	}
+	return CalculateLeaveDays(r.db, from, to, fromAM, toAM), nil
 }
 
 func (r *UserRepo) GetLeaveBalanceInfo(userID string, leaveTypeStr string) (float64, float64, error) {

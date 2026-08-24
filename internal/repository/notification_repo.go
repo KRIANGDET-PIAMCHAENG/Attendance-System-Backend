@@ -71,13 +71,24 @@ func (r *NotificationRepo) GetNotifications(userID string) ([]map[string]interfa
 }
 
 // 2. PATCH /notifications/{id}/read
+//
+// 🚩 แก้ (2026-08-22): GetNotifications กรองรายการซ้ำ (เลขคำขอ+สถานะ+หัวข้อเดียวกัน)
+// ให้เหลือแถวเดียว แต่เดิม MarkAsRead อัปเดตแค่ id ที่ส่งมา -> "ฝาแฝด" ที่ถูกซ่อนไว้
+// ยังค้างเป็น unread ใน DB ตลอดไป ทำให้ยอด unread ที่นับจาก DB ไม่ตรงกับที่ผู้ใช้เห็น
+// ตอนนี้มาร์กทุกแถวที่เป็นกลุ่มเดียวกันพร้อมกัน
 func (r *NotificationRepo) MarkAsRead(userID, notifID string) error {
-	res := r.db.Table("notifications").Where("id = ? AND user_id = ?", notifID, userID).Update("is_read", true)
+	var target Notification
+	if err := r.db.Table("notifications").
+		Where("id = ? AND user_id = ?", notifID, userID).First(&target).Error; err != nil {
+		return errors.New("not found")
+	}
+
+	res := r.db.Table("notifications").
+		Where("user_id = ? AND request_number = ? AND status = ? AND title = ?",
+			userID, target.RequestNumber, target.Status, target.Title).
+		Update("is_read", true)
 	if res.Error != nil {
 		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return errors.New("not found")
 	}
 	return nil
 }

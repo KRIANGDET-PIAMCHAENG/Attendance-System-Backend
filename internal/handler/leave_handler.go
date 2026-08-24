@@ -33,6 +33,36 @@ func (h *LeaveHandler) CreateLeaveRequest(c *gin.Context) {
 	// 2. ดึง User ID ออกมาจาก Context (JWT)
 	userID := c.MustGet("user_id").(string)
 
+	// 🚩 เช็ค required-remark/required-evidence-file/request-need-signature ตาม leave_config
+	// ของประเภทลานั้น — เดิม backend ไม่เช็คเลย พึ่ง frontend อย่างเดียว (bypass ได้ถ้ายิง API ตรง)
+	if settings, err := h.repo.GetLeaveSettings(req.LeaveType); err == nil {
+		if settings.RequiredRemark && req.Remark == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาระบุหมายเหตุ"})
+			return
+		}
+		if settings.RequestNeedSignature {
+			if _, sigErr := c.FormFile("signature"); sigErr != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาแนบลายเซ็น"})
+				return
+			}
+		}
+		if settings.RequiredEvidenceFile {
+			form, formErr := c.MultipartForm()
+			if formErr != nil || len(form.File["files"]) == 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาแนบไฟล์หลักฐาน"})
+				return
+			}
+		}
+	}
+	// ไม่มี config ให้เช็ค (err != nil) ถือว่าไม่บังคับอะไรเพิ่ม ปล่อยผ่านเหมือนเดิม
+
+	// 🚩 ลาได้เฉพาะภายในปีงบประมาณปัจจุบันเท่านั้น (กันคำขอคร่อมวันตัดรอบ ซึ่งจะทำให้
+	// หักโควตาลงปีเดียวทั้งก้อน และกันยื่นลาปีงบที่ยังไม่ได้ตั้งโควตา)
+	if err := h.repo.ValidateLeaveWithinCurrentBudgetYear(req.DateFrom, req.DateTo); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
 	// check ่ว่า overlap ไหม
 	isOverlap, err := h.repo.CheckOverlappingLeave(userID, req.DateFrom, req.DateTo)
 	if err != nil {
@@ -254,9 +284,9 @@ func (h *LeaveHandler) GetLeaveDetail(c *gin.Context) {
         loc = time.FixedZone("UTC+7", 7*60*60)
     }
 
-    // 🌟 ตรรกะเช็คสถานะ overdue (เช็คด้วยว่าอนุญาตให้ลาย้อนหลังไหม) ถูกต้องเป๊ะ!
+    // 🌟 ตรรกะเช็คสถานะ overdue (เช็คด้วยว่าอนุญาตให้ลาย้อนหลังไหม) — ใช้ helper กลาง repository.IsLeaveOverdue
     finalStatus := detail.Status
-    if finalStatus == "pending" && detail.DateFrom.Before(time.Now()) && !detail.AllowRetroactive {
+    if repository.IsLeaveOverdue(detail.Status, detail.DateFrom, detail.AllowRetroactive) {
         finalStatus = "overdue"
     }
 
@@ -353,11 +383,34 @@ func (h *LeaveHandler) GetLeaveInfo(c *gin.Context) {
 		return
 	}
 
-	// 4. ส่งข้อมูลกลับ (ตัวเลข Float จะถูกแปลงเป็น JSON Number เช่น 10.5 และ 60)
+	// 4. จำนวนวันของคำขอที่ยังรออนุมัติ (ยังไม่ถูกหักออกจาก days_used)
+	pending, pErr := h.repo.GetPendingLeaveDays(userID, leaveType)
+	if pErr != nil {
+		pending = 0 // ดึงไม่ได้ก็ไม่ควรทำให้ทั้ง endpoint พัง
+	}
+
+	// 5. ส่งข้อมูลกลับ (ตัวเลข Float จะถูกแปลงเป็น JSON Number เช่น 10.5 และ 60)
 	c.JSON(http.StatusOK, gin.H{
-		"used": used,
-		"max":  max,
+		"used":    used,
+		"max":     max,
+		"pending": pending,
 	})
+}
+
+// CalculateLeaveDays: GET /api/leave_request/calculate_days
+// ให้ frontend ถามจำนวนวันลาจริงของช่วงวันที่ (ตัดเสาร์-อาทิตย์/วันหยุด) แทนคำนวณเอง
+func (h *LeaveHandler) CalculateLeaveDays(c *gin.Context) {
+	days, err := h.repo.CalculateLeaveDaysFor(
+		c.Query("date-from"),
+		c.Query("date-to"),
+		c.Query("from-date-morning") != "false",
+		c.Query("to-date-morning") == "true",
+	)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"days": days})
 }
 
 func (h *LeaveHandler) ResendLeaveRequest(c *gin.Context) {

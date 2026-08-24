@@ -23,9 +23,14 @@ func (r *UserRepo) RecordAttendance(userID string, req RecordAttendanceRequest) 
 		return errors.New("Invalid timestamp format (ISO 8601 required)")
 	}
 
-	// 2. แปลงเป็นเวลาไทย (Asia/Bangkok) 
+	// 2. แปลงเป็นเวลาไทย (Asia/Bangkok)
 	// สำคัญมาก! ไม่งั้น 06:00 เช้า (ไทย) จะกลายเป็น 23:00 เมื่อวาน (UTC)
-	loc, _ := time.LoadLocation("Asia/Bangkok")
+	// 🚩 แก้: เดิมทิ้ง error (_) — ถ้า image ไม่มี tzdata, LoadLocation fail แล้ว loc เป็น nil
+	// ทำให้ .In(nil) panic (crash ทุกครั้งที่ checkin) แก้ให้ fallback แบบเดียวกับที่อื่นในโค้ด
+	loc, err2 := time.LoadLocation("Asia/Bangkok")
+	if err2 != nil {
+		loc = time.FixedZone("UTC+7", 7*60*60)
+	}
 	localTime := parsedTime.In(loc)
 
 	// 3. แยกชิ้นส่วน Date และ Time
@@ -68,18 +73,37 @@ type AttendanceRecord struct {
 	CheckOut *string   `gorm:"column:check_out"` // 🚩 เปลี่ยนเป็น *string
 }
 
-func (r *UserRepo) GetAttendanceHistory(userID string) ([]AttendanceRecord, error) {
+// GetAttendanceHistory ดึงประวัติการเข้างาน
+//
+// 🚩 (2026-08-22) รองรับ limit/offset — เดิมดึงทุกแถวตั้งแต่วันแรกที่เริ่มใช้ระบบ
+// ส่งกลับทีเดียวหมด ทำให้หน้าประวัติกระตุกหนักตอนเปิด (payload ใหญ่ + สร้าง widget
+// เป็นร้อย) ตาราง attendance มี 1 แถวต่อ 1 วันอยู่แล้ว จึงแบ่งหน้าตรงนี้ได้เลย
+// limit <= 0 = ดึงทั้งหมด (ให้จุดที่เรียกแบบเดิมยังทำงานได้)
+func (r *UserRepo) GetAttendanceHistory(userID string, limit, offset int) ([]AttendanceRecord, error) {
 	var records []AttendanceRecord
-	
+
 	sql := `
-		SELECT date, check_in, check_out 
-		FROM attendance 
-		WHERE user_id = $1 
+		SELECT date, check_in, check_out
+		FROM attendance
+		WHERE user_id = $1
 		ORDER BY date DESC
 	`
-	
-	err := r.db.Raw(sql, userID).Scan(&records).Error
+	args := []interface{}{userID}
+
+	if limit > 0 {
+		sql += " LIMIT $2 OFFSET $3"
+		args = append(args, limit, offset)
+	}
+
+	err := r.db.Raw(sql, args...).Scan(&records).Error
 	return records, err
+}
+
+// CountAttendanceHistory จำนวนแถวทั้งหมด — ให้ frontend รู้ว่าโหลดครบหรือยัง
+func (r *UserRepo) CountAttendanceHistory(userID string) (int64, error) {
+	var count int64
+	err := r.db.Table("attendance").Where("user_id = ?", userID).Count(&count).Error
+	return count, err
 }
 
 type LeaveHistory struct {
@@ -133,8 +157,11 @@ func (r *UserRepo) CheckHoliday(dateStr string) (*string, error) {
 		return nil, err
 	}
 
-	// 🌟 ดักเงื่อนไขพิเศษ: ถ้าตรงกับ "วันแรงงานแห่งชาติ" ให้ตีกลับเป็น null ทันที (ถือว่าไม่หยุด)
-	if holiday.Description == "วันแรงงานแห่งชาติ" {
+	// 🚩 (2026-08-22) เดิม hardcode เทียบชื่อ "วันแรงงานแห่งชาติ" ตรงนี้ที่เดียว ทำให้จุดอื่น
+	// (คำนวณวันลา/หน้าสถิติ) ยังมองเป็นวันหยุด -> ลาคร่อมวันแรงงานไม่ถูกหักโควตา
+	// ย้ายมาใช้คอลัมน์ is_working_day แทน ทุกจุดจะได้อ่านค่าเดียวกัน และแอดมินแก้เองได้
+	// โดยไม่ต้องแตะโค้ด (เทียบชื่อ description ตรงๆ เปราะ ถ้า BOT แก้ข้อความนิดเดียวก็หลุด)
+	if holiday.IsWorkingDay {
 		return nil, nil
 	}
 

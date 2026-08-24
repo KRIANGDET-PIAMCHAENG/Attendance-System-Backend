@@ -1,7 +1,7 @@
 package repository
 
 import (
-	//"errors"
+	"errors"
 	"fmt"
 	//"strconv"
 	"strings"
@@ -16,6 +16,48 @@ type AttendanceApprovalRepo struct {
 
 func NewAttendanceApprovalRepo(db *gorm.DB) *AttendanceApprovalRepo {
 	return &AttendanceApprovalRepo{db: db}
+}
+
+// checkPermission เช็คสิทธิ์ "ดูข้อมูล" เท่านั้น (ใช้กับ GetRequestDetail) — ไม่จำกัด role_type ของหัวหน้า
+// นโยบาย: หัวหน้าตำแหน่งเพิ่มเติม (role_type ใดก็ได้ที่ผูกใน subordinate_manager_roles) ดูข้อมูลลูกน้องได้ทั้งหมด
+// แต่อนุมัติ/ปฏิเสธไม่ได้ (ดู canApprove ด้านล่างที่จำกัดเฉพาะ role_type='main'/admin)
+func (r *AttendanceApprovalRepo) checkPermission(managerID, targetUserID string) bool {
+	if managerID == targetUserID {
+		return true
+	}
+	var adminCount int64
+	r.db.Table("user_roles ur").Joins("JOIN role r ON ur.role_id = r.role_id").
+		Where("ur.user_id = ? AND r.role_type = ?", managerID, "admin").Count(&adminCount)
+	if adminCount > 0 {
+		return true
+	}
+	var subCount int64
+	r.db.Table("subordinate_manager_roles smr").
+		Joins("JOIN user_roles mr ON smr.manager_role_id = mr.role_id").
+		Where("mr.user_id = ? AND smr.subordinate_id = ?", managerID, targetUserID).
+		Count(&subCount)
+	return subCount > 0
+}
+
+// canApprove เช็คสิทธิ์ก่อนอนุมัติ/ปฏิเสธจริง — ต้องเป็น admin หรือหัวหน้าตัวจริงของเจ้าของคำขอ ห้าม self-approve เสมอ
+// (มิเรอร์ logic เดียวกับ LeaveApprovalRepo.canApprove)
+func (r *AttendanceApprovalRepo) canApprove(managerID, targetUserID string) bool {
+	if managerID == targetUserID {
+		return false // ห้ามอนุมัติ/ปฏิเสธคำขอของตัวเองเสมอ
+	}
+	var adminCount int64
+	r.db.Table("user_roles ur").Joins("JOIN role r ON ur.role_id = r.role_id").
+		Where("ur.user_id = ? AND r.role_type = ?", managerID, "admin").Count(&adminCount)
+	if adminCount > 0 {
+		return true
+	}
+	var subCount int64
+	r.db.Table("subordinate_manager_roles smr").
+		Joins("JOIN user_roles mr ON smr.manager_role_id = mr.role_id").
+		Joins("JOIN role r_manager ON mr.role_id = r_manager.role_id").
+		Where("mr.user_id = ? AND smr.subordinate_id = ? AND r_manager.role_type = ?", managerID, targetUserID, "main").
+		Count(&subCount)
+	return subCount > 0
 }
 
 func (r *AttendanceApprovalRepo) GetPending(managerID string) ([]map[string]interface{}, error) {
@@ -118,10 +160,17 @@ func (r *AttendanceApprovalRepo) GetRequestDetail(managerID string, reqID int, b
         Remark    string    `gorm:"column:remark"`
         Status    string    `gorm:"column:status"`
     }
-    r.db.Table("attendance_requests ar").
+    if err := r.db.Table("attendance_requests ar").
         Select("ar.*, ui.fullname_thai, ui.role_init, ui.picture").
         Joins("JOIN user_info ui ON ar.user_id = ui.user_id").
-        Where("ar.id = ?", reqID).First(&req)
+        Where("ar.id = ?", reqID).First(&req).Error; err != nil {
+        return nil, errors.New("request not found")
+    }
+
+    // 🚩 เช็คสิทธิ์ก่อนให้ดูรายละเอียด: ต้องเป็นเจ้าของเอง/admin/หัวหน้า (ตำแหน่งไหนก็ได้) ของเจ้าของคำขอ
+    if !r.checkPermission(managerID, req.UserID) {
+        return nil, ErrNoPermission
+    }
 
     files := []map[string]interface{}{}
     r.db.Table("attendance_request_attachments").Where("attendance_request_id = ?", reqID).
@@ -205,7 +254,12 @@ func (r *AttendanceApprovalRepo) ApproveRejectRequest(managerID string, reqID in
 	}
 	r.db.Table("attendance_requests").Where("id = ?", reqID).First(&req)
 
-	// Transaction 
+	// 🚩 เช็คสิทธิ์ก่อนอนุมัติ/ปฏิเสธ: ต้องเป็น admin หรือหัวหน้าตัวจริงของเจ้าของคำขอ ห้าม self-approve
+	if !r.canApprove(managerID, req.UserID) {
+		return ErrNoPermission
+	}
+
+	// Transaction
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		// 1. Update สถานะคำขอ
 		if err := tx.Table("attendance_requests").Where("id = ?", reqID).Update("status", status).Error; err != nil { return err }

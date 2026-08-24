@@ -2,6 +2,7 @@ package repository
 
 import (
 	//"context"
+	"errors"
 	"fmt"
 	//"my-app/internal/entity"
 	"gorm.io/gorm"
@@ -343,6 +344,21 @@ func (r *UserRepo) UpdateRole(req UpdateRoleRequest) error {
 // 1. Create User (Full Transaction: Users + Info + Role + Leave Balances)
 func (r *UserRepo) CreateUserFull(req CreateUserFullRequest) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		// 🚩 เช็คก่อนว่าเลขประจำตัวประชาชน (user_id) นี้มีอยู่แล้วหรือยัง — กันไม่ให้เจอ raw SQL
+		// error ("duplicate key... users_pkey") ตอนชนกับ PK constraint
+		var count int64
+		tx.Table("users").Where("user_id = ?", req.ID).Count(&count)
+		if count > 0 {
+			return ErrDuplicateUserID
+		}
+
+		// 🚩 เช็ค email ซ้ำด้วย — login หา user ด้วย email เป็นหลัก ถ้าซ้ำจะสุ่มได้คนละบัญชี
+		var emailCount int64
+		tx.Table("user_info").Where("LOWER(email) = LOWER(?)", req.Email).Count(&emailCount)
+		if emailCount > 0 {
+			return ErrDuplicateEmail
+		}
+
 		// A. Insert Users (Master)
 		if err := tx.Table("users").Create(map[string]interface{}{
 			"user_id":     req.ID,
@@ -438,6 +454,15 @@ func (r *UserRepo) UpdateUserRoles(userID string, roleIDs []string) error {
 
 func (r *UserRepo) UpdateUserMaxLeave(userID string, req MaxLeavePart) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		// 🚩 แก้ (2026-08-13): เดิม WHERE ไม่กรอง year เลย (แก้โควตาปีนี้จะไปทับ/อัปเดตแถวปีอื่น
+		// ที่มีอยู่ด้วย) และตอน insert แถวใหม่ก็ hardcode "year": 2026 ตรงๆ — พอผ่านวันตัดรอบปีงบ
+		// ถัดไป (ปีงบใหม่จะกลายเป็นปีอื่นตาม GetBudgetYear) โควตาที่ HR เพิ่งตั้งจะเข้าปีผิด
+		// ทำให้อนุมัติคำขอลาไม่ได้ (หาแถวโควต้าปีปัจจุบันไม่เจอ) ทั้งที่เพิ่งตั้งค่าสำเร็จไป
+		currentYear, err := GetBudgetYear(tx, time.Now())
+		if err != nil {
+			return errors.New("ไม่สามารถคำนวณปีงบประมาณได้")
+		}
+
 		leaveMap := map[string]float64{
 			"sick":      req.Sick,
 			"personal":  req.Personal,
@@ -453,21 +478,19 @@ func (r *UserRepo) UpdateUserMaxLeave(userID string, req MaxLeavePart) error {
 			err := tx.Table("leave_types").Select("id").Where("LOWER(name_en) = LOWER(?)", nameEn).Scan(&typeID).Error
 
 			if err == nil && typeID != 0 {
-				// 2. อัปเดตโดยเช็คแค่ user_id และ leave_type_id
-				// เพื่อให้มันไปทับข้อมูลเดิม (ID 1-6) ที่ไม่มีค่า year ได้
+				// 2. อัปเดตเฉพาะแถวของปีงบประมาณปัจจุบันเท่านั้น ไม่ทับปีอื่น
 				result := tx.Table("leave_balances").
-					Where("user_id = ? AND leave_type_id = ?", userID, typeID).
+					Where("user_id = ? AND leave_type_id = ? AND year = ?", userID, typeID, currentYear).
 					Update("days_allowed", days)
 
-				// 3. ถ้าไม่มีข้อมูลอยู่เลยจริงๆ ค่อยสร้างใหม่ (Optional)
-				// แต่ถ้าคุณอยากให้ "Update อย่างเดียว" สามารถลบ block if ด้านล่างนี้ทิ้งได้เลยครับ
+				// 3. ถ้ายังไม่มีแถวของปีงบปัจจุบัน ค่อยสร้างใหม่ให้ตรงปี
 				if result.RowsAffected == 0 {
 					tx.Table("leave_balances").Create(map[string]interface{}{
 						"user_id":       userID,
 						"leave_type_id": typeID,
 						"days_allowed":  days,
 						"days_used":     0,
-						"year":          2026,
+						"year":          currentYear,
 					})
 				}
 			}
@@ -649,6 +672,13 @@ func (r *UserRepo) UpdateRoleWithMembers(req UpdateRoleFullRequest) error {
 }
 
 // DeleteRole ลบ Role และเคลียร์ความสัมพันธ์ลูกน้องทั้งหมด (Transaction)
+// GetRoleType คืน role_type ของ role_id นั้น ใช้เช็คสิทธิ์ก่อนลบ (HR ห้ามลบ role_type admin/hr)
+func (r *UserRepo) GetRoleType(roleID string) (string, error) {
+	var roleType string
+	err := r.db.Table("role").Where("role_id = ?", roleID).Select("role_type").Scan(&roleType).Error
+	return roleType, err
+}
+
 func (r *UserRepo) DeleteRole(roleID string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		// 1. ลบความสัมพันธ์ในตาราง subordinate_manager_roles ก่อน

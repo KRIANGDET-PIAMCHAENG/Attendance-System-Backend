@@ -25,11 +25,44 @@ func NewAttendanceReqHandler(repo *repository.UserRepo) *AttendanceReqHandler {
 func (h *AttendanceReqHandler) CreateTimeRequest(c *gin.Context) {
 	userID := c.MustGet("user_id").(string)
 
-	dateFrom, _ := time.Parse(time.RFC3339, c.PostForm("date-from"))
-	dateTo, _ := time.Parse(time.RFC3339, c.PostForm("date-to"))
+	// 🚩 แก้: เดิมทิ้ง error ของ time.Parse ไปเลย (_) — วันที่ format ผิดจะกลายเป็น
+	// zero-value (0001-01-01) เงียบๆ แล้วบันทึกลง DB โดยไม่มีใครรู้ตัว
+	dateFrom, err := time.Parse(time.RFC3339, c.PostForm("date-from"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "รูปแบบวันที่เริ่มไม่ถูกต้อง", "details": err.Error()})
+		return
+	}
+	dateTo, err := time.Parse(time.RFC3339, c.PostForm("date-to"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "รูปแบบวันที่สิ้นสุดไม่ถูกต้อง", "details": err.Error()})
+		return
+	}
 	startTime := c.PostForm("start-time")
 	endTime := c.PostForm("end-time")
 	remark := c.PostForm("remark")
+
+	// 🚩 เช็ค required-remark/required-evidence-file/request-need-signature ตาม attendance_request
+	// config — เดิม backend ไม่เช็คเลย พึ่ง frontend อย่างเดียว (bypass ได้ถ้ายิง API ตรง)
+	if settings, err := h.repo.GetAttendanceRequestSettings(); err == nil {
+		if settings.RequiredRemark && remark == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาระบุหมายเหตุ"})
+			return
+		}
+		if settings.RequestNeedSignature {
+			if _, sigErr := c.FormFile("signature"); sigErr != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาแนบลายเซ็น"})
+				return
+			}
+		}
+		if settings.RequiredEvidenceFile {
+			form, formErr := c.MultipartForm()
+			if formErr != nil || len(form.File["files"]) == 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาแนบไฟล์หลักฐาน"})
+				return
+			}
+		}
+	}
+	// ไม่มี config ให้เช็ค (err != nil) ถือว่าไม่บังคับอะไรเพิ่ม ปล่อยผ่านเหมือนเดิม
 
 	// 1.1 จัดการไฟล์ลายเซ็น
 	var signaturePath string
@@ -80,7 +113,7 @@ func (h *AttendanceReqHandler) CreateTimeRequest(c *gin.Context) {
 		return
 	}
 
-	reqIDStr := fmt.Sprintf("REQ%011d", req.ID)
+	reqIDStr := fmt.Sprintf("REQ%012d", req.ID)
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "success",
@@ -100,7 +133,7 @@ func (h *AttendanceReqHandler) GetPendingRequests(c *gin.Context) {
 	var pendingList []map[string]interface{}
 	for _, r := range requests {
 		pendingList = append(pendingList, map[string]interface{}{
-			"id":         fmt.Sprintf("REQ%011d", r.ID), // เติมเลข 0 ให้ครบตาม Format REQ00000000012
+			"id":         fmt.Sprintf("REQ%012d", r.ID), // เติมเลข 0 ให้ครบตาม Format REQ00000000012
 			"date-start": r.DateFrom.Format(time.RFC3339),
 			"date-end":   r.DateTo.Format(time.RFC3339),
 		})
@@ -135,7 +168,7 @@ func (h *AttendanceReqHandler) GetRecentRequests(c *gin.Context) {
 	var recentList []map[string]interface{}
 	for _, r := range requests {
 		recentList = append(recentList, map[string]interface{}{
-			"id":         fmt.Sprintf("REQ%011d", r.ID),
+			"id":         fmt.Sprintf("REQ%012d", r.ID),
 			"date-start": r.DateFrom.Format(time.RFC3339),
 			"date-end":   r.DateTo.Format(time.RFC3339),
 			"status":   r.Status ,

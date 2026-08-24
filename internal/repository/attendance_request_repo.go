@@ -1,11 +1,32 @@
 package repository
 
 import (
+	"encoding/json"
 	"os"
 	"errors"
 	"gorm.io/gorm"
 	"time"
+
+	"my-app/internal/entity"
 )
+
+// GetAttendanceRequestSettings ดึง config "attendance_request" (global ไม่แยกตามประเภท) ใช้เช็ค
+// required-remark/required-evidence-file/request-need-signature ก่อนบันทึกคำขอแก้เวลา
+func (r *UserRepo) GetAttendanceRequestSettings() (entity.ConfigAttendanceRequest, error) {
+	var cfg entity.SystemConfig
+	if err := r.db.First(&cfg, "config_key = ?", "attendance_request").Error; err != nil {
+		return entity.ConfigAttendanceRequest{}, err
+	}
+	b, err := json.Marshal(map[string]interface{}(cfg.ConfigValue))
+	if err != nil {
+		return entity.ConfigAttendanceRequest{}, err
+	}
+	var settings entity.ConfigAttendanceRequest
+	if err := json.Unmarshal(b, &settings); err != nil {
+		return entity.ConfigAttendanceRequest{}, err
+	}
+	return settings, nil
+}
 
 // สร้าง Struct สำหรับส่งข้อมูลไฟล์แนบ
 type NewAttendanceAttachment struct {

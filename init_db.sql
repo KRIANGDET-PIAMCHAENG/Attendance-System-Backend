@@ -50,7 +50,8 @@ CREATE TABLE public.attendance_approvals (
     approve_role character varying(100),
     status character varying(20) NOT NULL,
     reason text,
-    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
+    signature_path character varying(255)
 );
 
 
@@ -167,7 +168,12 @@ CREATE TABLE public.company_holidays (
     id integer NOT NULL,
     holiday_date date NOT NULL,
     description character varying(255) NOT NULL,
-    year integer NOT NULL
+    year integer NOT NULL,
+    -- 🚩 เพิ่ม (2026-08-22): วันที่อยู่ในตารางวันหยุดราชการ แต่องค์กร "ทำงานตามปกติ"
+    -- (เช่น วันแรงงานแห่งชาติ) เดิม logic นี้ hardcode เทียบ description ไว้ที่เดียว
+    -- ใน CheckHoliday() ทำให้จุดอื่น (คำนวณวันลา/หน้าสถิติ) ยังมองเป็นวันหยุด
+    -- -> ลาคร่อมวันแรงงานไม่ถูกหักโควตา และไม่ถูกนับว่าขาดงานด้วย
+    is_working_day boolean DEFAULT false
 );
 
 
@@ -206,7 +212,8 @@ CREATE TABLE public.leave_approvals (
     approve_role character varying(100) NOT NULL,
     status character varying(20) NOT NULL,
     reason text,
-    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
+    signature_path character varying(255)
 );
 
 
@@ -274,6 +281,62 @@ ALTER SEQUENCE public.leave_attachments_id_seq OWNED BY public.leave_attachments
 
 
 --
+-- Name: refresh_tokens; Type: TABLE; Schema: public; Owner: postgres
+--
+-- 🚩 เพิ่ม (2026-08-22): ระบบ session แบบ access + refresh token
+-- access token (JWT) อายุสั้น 15 นาที แนบไปทุก request / refresh token อายุยาว
+-- ใช้ขอ access ใหม่เงียบๆ ผู้ใช้จึงไม่โดนเตะออกทุก 24 ชม. เหมือนเดิม
+-- เก็บเป็น hash (ไม่ใช่ตัวจริง) เหมือน password และเป็น random string ไม่ใช่ JWT
+-- เพื่อให้ "เพิกถอนได้จริง" (JWT เพิกถอนไม่ได้ ใครถือก็ใช้ได้จนหมดอายุ)
+--
+
+CREATE TABLE public.refresh_tokens (
+    id uuid NOT NULL,
+    user_id character varying(50) NOT NULL,
+    token_hash character varying(64) NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    revoked_at timestamp with time zone,
+    rotated_at timestamp with time zone,
+    device_info character varying(255),
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+
+ALTER TABLE public.refresh_tokens OWNER TO postgres;
+
+ALTER TABLE ONLY public.refresh_tokens
+    ADD CONSTRAINT refresh_tokens_pkey PRIMARY KEY (id);
+
+CREATE UNIQUE INDEX refresh_tokens_token_hash_idx ON public.refresh_tokens USING btree (token_hash);
+CREATE INDEX refresh_tokens_user_id_idx ON public.refresh_tokens USING btree (user_id);
+
+
+--
+-- Name: budget_years; Type: TABLE; Schema: public; Owner: postgres
+--
+-- 🚩 เพิ่ม (2026-08-13): เก็บ "ขอบเขตจริง" ของแต่ละปีงบประมาณไว้เป็นข้อมูล แทนที่จะ
+-- คำนวณสดจาก config `budget_year` ทุกครั้ง — เดิมพอ admin แก้วันตัดรอบ วันที่ในอดีต
+-- ทั้งหมดจะถูกตีความปีงบใหม่ย้อนหลัง ไม่ตรงกับ leave_balances/leave_requests ที่บันทึก
+-- ไว้แล้ว. ช่วงที่ถูกสร้างแล้ว = แช่แข็ง แก้ config ยังไงก็ไม่ขยับ, config ใหม่มีผลกับ
+-- ปีงบที่ยังไม่ถูกสร้างเท่านั้น. ทุกช่วงต้องต่อกันสนิท (date_start = ปีก่อนหน้า
+-- date_end + 1 วัน) ห้ามมีช่องว่าง — ตอนย้ายวันตัดรอบจะเกิด "ปีเปลี่ยนผ่าน" ที่ไม่ครบ
+-- 12 เดือน 1 ปี ซึ่งเป็นพฤติกรรมที่ถูกต้อง
+--
+
+CREATE TABLE public.budget_years (
+    year integer NOT NULL,
+    date_start date NOT NULL,
+    date_end date NOT NULL
+);
+
+
+ALTER TABLE public.budget_years OWNER TO postgres;
+
+ALTER TABLE ONLY public.budget_years
+    ADD CONSTRAINT budget_years_pkey PRIMARY KEY (year);
+
+
+--
 -- Name: leave_balances; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -326,7 +389,11 @@ CREATE TABLE public.leave_requests (
     remark text,
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
     signature_path character varying(255),
-    status character varying(20) DEFAULT 'pending'::character varying
+    status character varying(20) DEFAULT 'pending'::character varying,
+    -- 🚩 แก้ (2026-08-13): บันทึกปีงบประมาณไว้ ณ ตอนยื่นคำขอ แทนที่จะคำนวณสดตอนอนุมัติ
+    -- (GetBudgetYear อ่าน config วันตัดรอบสดทุกครั้ง — ถ้า admin เปลี่ยน config ระหว่างที่
+    -- คำขอค้างอนุมัติอยู่ ปีงบจะถูกตีความใหม่ผิดจากตอนยื่น) nullable เพื่อไม่กระทบ record เก่า
+    budget_year integer
 );
 
 

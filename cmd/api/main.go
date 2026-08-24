@@ -33,6 +33,11 @@ func main() {
 		log.Fatal("❌ Error: DB_DSN is not set in .env")
 	}
 
+	// เช็ค JWT_SECRET ให้ครบตั้งแต่ตอน startup ด้วย (ห้ามมี fallback secret ฝังในซอร์ส)
+	if os.Getenv("JWT_SECRET") == "" {
+		log.Fatal("❌ Error: JWT_SECRET is not set in .env")
+	}
+
 	db, err := repository.NewDB(dsn)
 	if err != nil {
 		log.Fatal("Cannot connect to DB:", err)
@@ -40,7 +45,8 @@ func main() {
 
 	// 2. Setup Layers (Dependency Injection)
 	userRepo := repository.NewUserRepo(db)
-	userHdl := handler.NewUserHandler(userRepo)
+	sessionRepo := repository.NewSessionRepo(db)
+	userHdl := handler.NewUserHandler(userRepo, sessionRepo)
 
 	configRepo := repository.NewConfigRepo(db)
 	configHdl := handler.NewConfigHandler(configRepo)
@@ -96,7 +102,11 @@ func main() {
 	r.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"*"}, // อนุญาตทุกที่ (เหมาะสำหรับช่วงพัฒนา)
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
+		// 🚩 (2026-08-24) X-Client-Platform ต้องอยู่ในนี้ด้วย ไม่งั้นเบราว์เซอร์บล็อกทุก
+		// request จาก Flutter Web ทิ้งตั้งแต่ preflight (frontend ส่ง header นี้ทุกครั้ง
+		// จาก api_config.dart เพื่อบอกว่ามาจากเว็บหรือแอป ใช้ตั้งอายุ refresh token)
+		// บนมือถือไม่เจอเพราะ native ไม่มี CORS — เป็นบั๊กที่โผล่เฉพาะ web
+		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization", "X-Client-Platform"},
 		ExposeHeaders:    []string{"Content-Length"},
 		AllowCredentials: true,
 		MaxAge:           12 * time.Hour, // ให้ Browser จำค่า OPTIONS ไว้ 12 ชม.
@@ -107,13 +117,17 @@ func main() {
 	{
 		// หน้าด่านรับ Access Token จาก Google เพื่อแลก JWT ของเรา
 		auth.POST("/google", userHdl.LoginWithGoogle)
+
+		// ต่ออายุ access token — ไม่ต้องมี access token (ใช้ refresh token อย่างเดียว)
+		// เลยต้องอยู่นอก JWTMiddleware
+		auth.POST("/refresh", userHdl.Refresh)
+		auth.POST("/logout", userHdl.Logout)
 	}
 
-	logout := r.Group("/auth")
-	logout.Use(middleware.JWTMiddleware())
-	{
-		logout.POST("/logout", userHdl.Logout)
-	}
+	// 🚩 (2026-08-22) logout ย้ายออกจาก JWTMiddleware — refresh token คือหลักฐานยืนยัน
+	// ตัวตนอยู่แล้ว และตอนที่ผู้ใช้กด logout จริง access token มักหมดอายุไปแล้ว
+	// ถ้าบังคับต้องมี access token ที่ยัง valid จะเพิกถอน refresh token ไม่ได้เลย
+	// (ค้างใช้ได้จนหมดอายุตามธรรมชาติ)
 
 	profile := r.Group("/profile")
 	profile.Use(middleware.JWTMiddleware())
@@ -125,6 +139,11 @@ func main() {
 	api.Use(middleware.JWTMiddleware())
 	{
 		api.GET("/init", userHdl.InitInfo)
+
+		// อุปกรณ์ที่ลงชื่อเข้าใช้ / ออกจากระบบทุกอุปกรณ์
+		api.GET("/sessions", userHdl.GetActiveSessions)
+		api.POST("/sessions/revoke_all", userHdl.LogoutAllDevices)
+		api.GET("/server-time", userHdl.GetServerTime)
 
 		attendance := api.Group("/attendance")
 		{
@@ -147,6 +166,7 @@ func main() {
 		{
 			leave_request.POST("/create", leaveHdl.CreateLeaveRequest)
 			leave_request.GET("/leave_info", leaveHdl.GetLeaveInfo)
+			leave_request.GET("/calculate_days", leaveHdl.CalculateLeaveDays)
 
 			leave_request.PUT("/resend", leaveHdl.ResendLeaveRequest)
 
@@ -225,6 +245,7 @@ func main() {
 	system.Use(middleware.JWTMiddleware()) // ใช้ Middleware ตรวจสอบสิทธิ์
 	{
 		userMgmt := system.Group("/user_management")
+		userMgmt.Use(middleware.RequireHR()) // จัดการข้อมูล user/โควต้าลา อนุญาต HR หรือ admin
 		{
 
 			userMgmt.GET("/users", userHdl.GetAllUsers)
@@ -257,6 +278,7 @@ func main() {
 		}
 
 		roleMgmt := system.Group("/role_management")
+		roleMgmt.Use(middleware.RequireHR()) // HR สร้าง/assign role ได้ แต่ห้ามเป็น role_type admin/hr (เช็คเพิ่มใน handler)
 		{
 			roleMgmt.GET("/role", userHdl.GetRolesWithSubordinatesHandler)
 
@@ -273,18 +295,20 @@ func main() {
 
 		configGroup := system.Group("/config")
 		{
-			// Budget Year
+			// GET เปิดให้ authenticated user ทุกคนอ่านได้ (frontend ทุก role ดึง config พวกนี้ตอน login)
+			// PUT ต้อง admin เท่านั้น เพราะเป็นการแก้ค่ากลางที่กระทบทั้งระบบ
 			configGroup.GET("/budget_year/get", configHdl.GetBudgetYear)
-			configGroup.PUT("/budget_year/update", configHdl.UpdateBudgetYear)
+			configGroup.GET("/budget_year/current", configHdl.GetCurrentBudgetPeriod)
+			configGroup.PUT("/budget_year/update", middleware.RequireAdmin(), configHdl.UpdateBudgetYear)
 
 			configGroup.GET("/attendance_time/get", configHdl.GetAttendanceTime)
-			configGroup.PUT("/attendance_time/update", configHdl.UpdateAttendanceTime)
+			configGroup.PUT("/attendance_time/update", middleware.RequireAdmin(), configHdl.UpdateAttendanceTime)
 
 			configGroup.GET("/attendance_request/get", configHdl.GetAttendanceRequest)
-			configGroup.PUT("/attendance_request/update", configHdl.UpdateAttendanceRequest)
+			configGroup.PUT("/attendance_request/update", middleware.RequireAdmin(), configHdl.UpdateAttendanceRequest)
 
 			configGroup.GET("/leave/get", configHdl.GetLeaveConfig)
-			configGroup.PUT("/leave/update", configHdl.UpdateLeaveConfig)
+			configGroup.PUT("/leave/update", middleware.RequireAdmin(), configHdl.UpdateLeaveConfig)
 		}
 	}
 

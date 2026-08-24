@@ -109,11 +109,14 @@ func (r *PersonnelRepo) GetRecent(managerID, personnelID, startDate, endDate str
 	var rows []Result
 	query.Scan(&rows)
 
+	// 🚩 แก้ (2026-08-12): เดิมไม่เช็ค allow-retroactive เลย ทำให้ประเภทลาที่อนุญาตลาย้อนหลังถูกตีตรา
+	// "overdue" ผิดๆ ในมุมมองหัวหน้า (ต่างจากมุมมองพนักงานเองที่เช็คถูกต้อง) — ใช้ helper กลางแทน
+	retroMap := GetLeaveRetroactiveMap(r.db)
+
 	for _, row := range rows {
 		finalStatus := row.Status
 
-		// 🌟 แปลงร่าง Status! ถ้าหลุดเข้ามาด้วยโควต้า pending แปลว่ามันเลยเวลาแล้ว ให้เปลี่ยนเป็น overdue
-		if finalStatus == "pending" && row.DateFrom.Before(now) {
+		if IsLeaveOverdue(row.Status, row.DateFrom, retroMap[row.LeaveType]) {
 			finalStatus = "overdue"
 		}
 
@@ -210,10 +213,11 @@ func (r *PersonnelRepo) GetDetail(managerID string, reqID int, baseURL string) (
         app.ApproveRole = expectedRoleName
     }
 
-    // 🌟 [NEW LOGIC] ตรรกะเช็คสถานะ overdue
+    // 🚩 แก้ (2026-08-12): เดิมไม่เช็ค allow-retroactive เลย — ใช้ helper กลางแทน (ดู GetRecent ด้านบน)
     finalStatus := req.Status
-    if finalStatus == "pending" && req.DateFrom.Before(time.Now()) {
-        finalStatus = "overdue" // เปลี่ยนสถานะเป็นเลยกำหนด ถ้าถึงวันลาแล้วยังไม่มีใครอนุมัติ
+    retroMap := GetLeaveRetroactiveMap(r.db)
+    if IsLeaveOverdue(req.Status, req.DateFrom, retroMap[req.LeaveType]) {
+        finalStatus = "overdue" // เปลี่ยนสถานะเป็นเลยกำหนด ถ้าถึงวันลาแล้วยังไม่มีใครอนุมัติ และ leave type นี้ไม่อนุญาตย้อนหลัง
     }
 
     // 🌟 ดักค่า 0001-01-01 ถ้ายังไม่มีประวัติการอนุมัติ ให้ส่งกลับเป็น null
@@ -459,7 +463,9 @@ func (r *PersonnelRepo) GetWorkingHoursStatistic(managerID, personnelID string) 
 	endOfMonth := time.Date(currentYear, currentMonth, daysInMonth, 0, 0, 0, 0, time.Local)
 
 	var holidays []time.Time
-	r.db.Table("company_holidays").Select("holiday_date").Pluck("holiday_date", &holidays)
+	// 🚩 (2026-08-22) ข้ามวันที่ตั้ง is_working_day (องค์กรทำงานปกติ) ไม่ให้ถูกมองเป็นวันหยุด
+	r.db.Table("company_holidays").Where("COALESCE(is_working_day, false) = false").
+		Select("holiday_date").Pluck("holiday_date", &holidays)
 	holidayMap := make(map[string]bool)
 	for _, h := range holidays {
 		holidayMap[h.Format("2006-01-02")] = true
@@ -792,27 +798,35 @@ func (r *PersonnelRepo) GetPersonnelStatistic(managerID, personnelID string, tar
 		return nil, errors.New("unauthorized: ไม่มีสิทธิ์ดูข้อมูลของพนักงานท่านนี้")
 	}
 
-	// 2. 📅 โหลด Config ปีงบประมาณ (Budget Year)
-	var byConfig struct {
-		Month int `json:"month"`
-		Day   int `json:"day"`
+	// 2. 📅 โหลดขอบเขตปีงบประมาณ
+	// 🚩 แก้ (2026-08-13): เดิมอ่าน config วันตัดรอบ "ปัจจุบัน" มาคำนวณขอบเขตของปีงบไหนก็ได้
+	// ทำให้พอ admin แก้วันตัดรอบ ช่วงวันที่ของปีงบเก่าๆ เพี้ยนตามไปด้วยย้อนหลัง
+	// ตอนนี้อ่านจากตาราง budget_years ที่แช่แข็งขอบเขตจริงของแต่ละปีไว้แทน
+	var period struct {
+		Start *time.Time `gorm:"column:date_start"`
+		End   *time.Time `gorm:"column:date_end"`
 	}
-	byConfig.Month = 1 // Default 1 ม.ค.
-	byConfig.Day = 1
+	r.db.Table("budget_years").Select("date_start, date_end").
+		Where("year = ?", targetYear).Scan(&period)
 
-	var rawBY string
-	r.db.Table("system_configs").Where("config_key = 'budget_year'").Select("config_value").Scan(&rawBY)
-	if rawBY != "" {
-		json.Unmarshal([]byte(rawBY), &byConfig)
+	var startDate, endDate time.Time
+	if period.Start != nil && period.End != nil {
+		startDate = *period.Start
+		endDate = *period.End
+	} else {
+		// ยังไม่มีช่วงของปีนี้ในตาราง (เช่นปีอนาคตที่ยังไม่มีใครแตะ) — สร้าง/หาให้ผ่าน
+		// GetBudgetYear แล้วอ่านซ้ำ ถ้ายังไม่ได้จริงๆ ค่อย fallback เป็นปีปฏิทิน
+		startDate = time.Date(targetYear, 1, 1, 0, 0, 0, 0, time.Local)
+		endDate = startDate.AddDate(1, 0, 0).AddDate(0, 0, -1)
+		if _, err := GetBudgetYear(r.db, startDate); err == nil {
+			r.db.Table("budget_years").Select("date_start, date_end").
+				Where("year = ?", targetYear).Scan(&period)
+			if period.Start != nil && period.End != nil {
+				startDate = *period.Start
+				endDate = *period.End
+			}
+		}
 	}
-
-	// 🎯 คำนวณวันเริ่มต้น และ วันสิ้นสุด ปีงบประมาณ
-	startYear := targetYear
-	if byConfig.Month > 6 {
-		startYear = targetYear - 1 // ถ้าเริ่ม ต.ค. ปีงบ 2026 ต้องเริ่ม 1 ต.ค. 2025
-	}
-	startDate := time.Date(startYear, time.Month(byConfig.Month), byConfig.Day, 0, 0, 0, 0, time.Local)
-	endDate := startDate.AddDate(1, 0, 0).AddDate(0, 0, -1)
 
 	// 3. ⏱️ โหลด Config เวลาเข้างาน
 	var attConfig struct {
@@ -833,9 +847,10 @@ func (r *PersonnelRepo) GetPersonnelStatistic(managerID, personnelID string, tar
 
 	// 4. 🏖️ โหลดวันหยุดบริษัท/ราชการ
 	var holidays []time.Time
+	// 🚩 (2026-08-22) ข้ามวันที่ตั้ง is_working_day (องค์กรทำงานปกติ เช่น วันแรงงาน)
 	r.db.Table("company_holidays").
 		Select("holiday_date").
-		Where("holiday_date >= ? AND holiday_date <= ?", startDate, endDate).
+		Where("holiday_date >= ? AND holiday_date <= ? AND COALESCE(is_working_day, false) = false", startDate, endDate).
 		Pluck("holiday_date", &holidays)
 
 	holidayMap := make(map[string]bool)
@@ -1038,4 +1053,10 @@ func (r *PersonnelRepo) GetPersonnelStatistic(managerID, personnelID string, tar
             "leaves":           leavesMap,
         },
     }, nil
+}
+// CurrentBudgetYear คืนเลขปีงบประมาณที่ครอบ "วันนี้" (ให้ handler ใช้เป็น default
+// แทนปีปฏิทิน — สถิติทั้งหมดอิงปีงบ ไม่ใช่ปี ค.ศ.)
+func (r *PersonnelRepo) CurrentBudgetYear() (int, error) {
+	year, _, _, err := GetCurrentBudgetPeriod(r.db)
+	return year, err
 }
