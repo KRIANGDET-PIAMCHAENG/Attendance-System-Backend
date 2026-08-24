@@ -102,7 +102,11 @@ func main() {
 	r.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"*"}, // อนุญาตทุกที่ (เหมาะสำหรับช่วงพัฒนา)
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
+		// 🚩 (2026-08-24) X-Client-Platform ต้องอยู่ในนี้ด้วย ไม่งั้นเบราว์เซอร์บล็อกทุก
+		// request จาก Flutter Web ทิ้งตั้งแต่ preflight (frontend ส่ง header นี้ทุกครั้ง
+		// จาก api_config.dart เพื่อบอกว่ามาจากเว็บหรือแอป ใช้ตั้งอายุ refresh token)
+		// บนมือถือไม่เจอเพราะ native ไม่มี CORS — เป็นบั๊กที่โผล่เฉพาะ web
+		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization", "X-Client-Platform"},
 		ExposeHeaders:    []string{"Content-Length"},
 		AllowCredentials: true,
 		MaxAge:           12 * time.Hour, // ให้ Browser จำค่า OPTIONS ไว้ 12 ชม.
