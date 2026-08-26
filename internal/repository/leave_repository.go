@@ -155,7 +155,37 @@ func (r *UserRepo) ValidateLeaveWithinCurrentBudgetYear(startDate, endDate strin
 	return nil
 }
 
-func (r *UserRepo) CheckOverlappingLeave(userID string, startDate string, endDate string) (bool, error) {
+// ช่วงเวลาลาหนึ่งใบวัดเป็น "ช่องครึ่งวัน" นับจาก 1970-01-01 — เช้า = ช่องคู่, บ่าย = ช่องคี่
+//
+// 🚩 (2026-08-26) เดิมเทียบด้วย date_from/date_to เฉยๆ ทั้งที่ตาราง leave_requests
+// เก็บ from_date_morning/to_date_morning ไว้อยู่แล้ว ผลคือ "ลาครึ่งเช้า" กับ
+// "ลาครึ่งบ่าย" ของวันเดียวกันถูกมองว่าทับกัน ทั้งที่คนละครึ่งวันจริงๆ
+//
+//	from_date_morning = true  -> เริ่มเช้า  (วันแรกลาเต็มวัน)
+//	from_date_morning = false -> เริ่มบ่าย  (วันแรกลาแค่ครึ่งหลัง)
+//	to_date_morning   = true  -> จบตอนเช้า (วันสุดท้ายลาแค่ครึ่งแรก)
+//	to_date_morning   = false -> จบตอนบ่าย (วันสุดท้ายลาเต็มวัน)
+const leaveSlotSQL = `((%s::date - DATE '1970-01-01') * 2 + CASE WHEN %s THEN 0 ELSE 1 END)`
+
+func leaveSlot(t time.Time, morning bool) int {
+	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+	days := int(t.Truncate(24*time.Hour).Sub(epoch).Hours() / 24)
+	if morning {
+		return days * 2
+	}
+	return days*2 + 1
+}
+
+// CheckOverlappingLeave ตอบว่าช่วงที่ขอมาทับกับใบลาเดิมของคนนี้ไหม
+//
+// excludeID > 0 = ไม่ต้องนับใบนั้น ใช้ตอน resend ซึ่งเป็นการยื่นใบเดิมซ้ำ
+// ถ้าไม่กันไว้มันจะไปทับกับตัวเองเสมอ
+func (r *UserRepo) CheckOverlappingLeave(
+	userID string,
+	startDate string, endDate string,
+	fromMorning bool, toMorning bool,
+	excludeID int,
+) (bool, error) {
 	// แปลง String เป็น time.Time ก่อน
 	reqStart, err := time.Parse(time.RFC3339, startDate)
 	if err != nil {
@@ -166,24 +196,66 @@ func (r *UserRepo) CheckOverlappingLeave(userID string, startDate string, endDat
 		return false, err
 	}
 
-	var count int
-	// ลอจิก overlap: (เก่าเริ่ม <= ใหม่จบ) AND (เก่าจบ >= ใหม่เริ่ม)
-	// และต้องไม่นับใบลาที่ถูก rejected ไปแล้ว (เพราะถ้าถูกปฏิเสธ เขาควรมีสิทธิ์ยื่นใหม่ได้)
-	sql := `
-		SELECT COUNT(*) 
-		FROM leave_requests 
-		WHERE user_id = $1 
-		  AND status != 'rejected' 
-		  AND date_from <= $2 
-		  AND date_to >= $3
-	`
+	newStart := leaveSlot(reqStart, fromMorning)
+	newEnd := leaveSlot(reqEnd, toMorning)
 
-	// สังเกตการส่ง Parameter: $2 คือ reqEnd, $3 คือ reqStart
-	if err := r.db.Raw(sql, userID, reqEnd, reqStart).Scan(&count).Error; err != nil {
+	var count int
+	// ลอจิก overlap: (เก่าเริ่ม <= ใหม่จบ) AND (เก่าจบ >= ใหม่เริ่ม) — แต่เทียบเป็น
+	// ช่องครึ่งวันแทนวันเต็ม และต้องไม่นับใบลาที่ถูก rejected ไปแล้ว
+	// (เพราะถ้าถูกปฏิเสธ เขาควรมีสิทธิ์ยื่นใหม่ได้)
+	sql := fmt.Sprintf(`
+		SELECT COUNT(*)
+		FROM leave_requests
+		WHERE user_id = $1
+		  AND status != 'rejected'
+		  AND ($4 = 0 OR id <> $4)
+		  AND %s <= $2
+		  AND %s >= $3
+	`,
+		fmt.Sprintf(leaveSlotSQL, "date_from", "from_date_morning"),
+		fmt.Sprintf(leaveSlotSQL, "date_to", "to_date_morning"),
+	)
+
+	// สังเกตการส่ง Parameter: $2 คือช่องจบของคำขอใหม่, $3 คือช่องเริ่ม
+	if err := r.db.Raw(sql, userID, newEnd, newStart, excludeID).Scan(&count).Error; err != nil {
 		return false, err
 	}
 
 	return count > 0, nil // ถ้า count > 0 แปลว่ามีการซ้อนทับ
+}
+
+// GetLeaveDateRange อ่านช่วงวันของใบลาใบเดียว (ใช้ตอน resend ที่ไม่ให้แก้วันที่)
+func (r *UserRepo) GetLeaveDateRange(userID string, leaveID int) (LeaveOccupiedRange, error) {
+	var row LeaveOccupiedRange
+	err := r.db.Table("leave_requests").
+		Select("date_from, date_to, from_date_morning, to_date_morning, leave_type, status").
+		Where("id = ? AND user_id = ?", leaveID, userID).
+		Take(&row).Error
+	return row, err
+}
+
+// LeaveOccupiedRange คือช่วงวันที่ถูกจองไว้แล้ว ใช้ให้ปฏิทินฝั่งแอปปิดวันตั้งแต่ต้นทาง
+type LeaveOccupiedRange struct {
+	DateFrom        time.Time `gorm:"column:date_from"`
+	DateTo          time.Time `gorm:"column:date_to"`
+	FromDateMorning bool      `gorm:"column:from_date_morning"`
+	ToDateMorning   bool      `gorm:"column:to_date_morning"`
+	LeaveType       string    `gorm:"column:leave_type"`
+	Status          string    `gorm:"column:status"`
+}
+
+// GetOccupiedLeaveRanges คืนช่วงวันลาที่ยังมีผลอยู่ของผู้ใช้ (ไม่รวมที่ถูกปฏิเสธ)
+//
+// ใช้เกณฑ์เดียวกับ CheckOverlappingLeave เป๊ะๆ — ถ้าสองที่นี้หลุดจากกันเมื่อไหร่
+// ปฏิทินจะปิดวันไม่ตรงกับที่ backend ยอมรับจริง ซึ่งงงกว่าไม่ปิดเลย
+func (r *UserRepo) GetOccupiedLeaveRanges(userID string) ([]LeaveOccupiedRange, error) {
+	var rows []LeaveOccupiedRange
+	err := r.db.Table("leave_requests").
+		Select("date_from, date_to, from_date_morning, to_date_morning, leave_type, status").
+		Where("user_id = ? AND status <> ?", userID, "rejected").
+		Order("date_from").
+		Scan(&rows).Error
+	return rows, err
 }
 // 1. Get Pending (ดึงเฉพาะใบลาที่ยังไม่ถึงเวลา หรือ ใบลาที่อนุญาตให้ลาย้อนหลังได้)
 func (r *UserRepo) GetPendingLeaves(userID string) ([]LeaveStatusRecord, error) {

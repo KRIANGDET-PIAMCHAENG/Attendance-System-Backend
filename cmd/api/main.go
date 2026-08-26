@@ -96,8 +96,6 @@ func main() {
 	// 3. Initialize Router
 	r := gin.Default()
 
-	r.Static("/uploads", "./uploads")
-
 	// --- [NEW] ติดตั้ง CORS Middleware เพื่อให้ Flutter (Web/Mobile) ยิงข้าม Domain ได้ ---
 	r.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"*"}, // อนุญาตทุกที่ (เหมาะสำหรับช่วงพัฒนา)
@@ -111,6 +109,15 @@ func main() {
 		AllowCredentials: true,
 		MaxAge:           12 * time.Hour, // ให้ Browser จำค่า OPTIONS ไว้ 12 ชม.
 	}))
+
+	// 🚩 (2026-08-26) บรรทัดนี้เคยอยู่ **ก่อน** r.Use(cors...) — gin ผูก middleware
+	// ให้เฉพาะ route ที่ลงทะเบียนหลังจากนั้น ไฟล์ใน /uploads จึงตอบกลับโดยไม่มี
+	// Access-Control-Allow-Origin เลยสักตัว
+	//
+	// เดิมไม่มีใครสังเกตเพราะฝั่งเว็บใช้ launchUrl() เปิดแท็บใหม่ ซึ่งเป็นการ
+	// navigate ไม่ใช่ fetch จึงไม่ติด CORS แต่พอเปลี่ยนไปดาวน์โหลดจริงด้วย
+	// blob (ต้องอ่าน bytes เอง) เบราว์เซอร์บล็อกทันที
+	r.Static("/uploads", "./uploads")
 
 	// --- กลุ่ม API ที่ไม่ต้องมี Token (Public) ---
 	auth := r.Group("/auth")
@@ -167,6 +174,7 @@ func main() {
 			leave_request.POST("/create", leaveHdl.CreateLeaveRequest)
 			leave_request.GET("/leave_info", leaveHdl.GetLeaveInfo)
 			leave_request.GET("/calculate_days", leaveHdl.CalculateLeaveDays)
+			leave_request.GET("/occupied_dates", leaveHdl.GetOccupiedLeaveDates)
 
 			leave_request.PUT("/resend", leaveHdl.ResendLeaveRequest)
 

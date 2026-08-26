@@ -64,7 +64,8 @@ func (h *LeaveHandler) CreateLeaveRequest(c *gin.Context) {
 	}
 
 	// check ่ว่า overlap ไหม
-	isOverlap, err := h.repo.CheckOverlappingLeave(userID, req.DateFrom, req.DateTo)
+	isOverlap, err := h.repo.CheckOverlappingLeave(
+		userID, req.DateFrom, req.DateTo, req.FromDateMorning, req.ToDateMorning, 0)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "รูปแบบวันที่ไม่ถูกต้อง หรือระบบขัดข้อง", "details": err.Error()})
 		return
@@ -300,6 +301,16 @@ func (h *LeaveHandler) GetLeaveDetail(c *gin.Context) {
         baseURL = fmt.Sprintf("%s://%s/", scheme, c.Request.Host)
     }
 
+    // 🚩 (2026-08-26) ทางที่มาจาก c.Request.Host ข้างบนใส่ / ปิดท้ายให้แล้ว แต่ทาง
+    // SERVER_URL ไม่ได้ใส่ — และ .env จริงตั้งเป็น "http://localhost:3000" (ไม่มี /)
+    // พอเอาไปต่อกับ path ที่ถูกตัด / หน้าออกแล้ว จึงได้ URL พังคาตา:
+    //   http://localhost:3000uploads/leave_requests/2026/08/xxx.png
+    // ผลคือ "ไฟล์ที่แนบมา" ในคำขอลาโหลดไม่ได้เลยทุกครั้งที่ตั้ง SERVER_URL ไว้
+    // (อีก 3 ที่ที่ประกอบ URL แบบเดียวกันไม่เจอปัญหานี้ เพราะ normalize กันไว้แล้ว)
+    if !strings.HasSuffix(baseURL, "/") {
+        baseURL += "/"
+    }
+
     var evidenceFiles []map[string]interface{}
     for _, att := range attachments {
         // 🌟 แก้ไข Path: เปลี่ยน Backslash (\) เป็น Forward Slash (/) ให้เว็บอ่านได้
@@ -435,6 +446,36 @@ func (h *LeaveHandler) ResendLeaveRequest(c *gin.Context) {
 		return
 	}
 
+	// 🚩 (2026-08-26) เดิมด่านกันลาซ้อนทับอยู่แค่ใน CreateLeaveRequest ที่เดียว
+	// ทั้งที่ resend ก็ปลุกใบลาจาก rejected กลับมาเป็น pending เหมือนกัน
+	//
+	// ช่องโหว่ที่เกิดขึ้นจริง: ใบเก่าโดนปฏิเสธ (rejected จึงไม่ถูกนับ) -> ยื่นใบใหม่
+	// วันเดียวกันผ่านฉลุย -> แล้วย้อนกลับไปกด "ส่งคำขอใหม่" ที่ใบเก่าอีกที
+	// สุดท้ายได้ใบ pending สองใบทับวันเดียวกัน
+	//
+	// resend ไม่ให้แก้วันที่ จึงต้องอ่านวันของใบเดิมมาเทียบ และกันไม่ให้ชนตัวเอง
+	oldRange, err := h.repo.GetLeaveDateRange(userID, leaveID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "ไม่พบใบลาที่ต้องการส่งใหม่"})
+		return
+	}
+
+	isOverlap, err := h.repo.CheckOverlappingLeave(
+		userID,
+		oldRange.DateFrom.Format(time.RFC3339),
+		oldRange.DateTo.Format(time.RFC3339),
+		oldRange.FromDateMorning, oldRange.ToDateMorning,
+		leaveID,
+	)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ระบบขัดข้อง", "details": err.Error()})
+		return
+	}
+	if isOverlap {
+		c.JSON(http.StatusConflict, gin.H{"error": "ไม่สามารถส่งคำขอนี้ใหม่ได้ เนื่องจากคุณได้ยื่นใบลาอื่นที่ทับช่วงเวลาเดียวกันไปแล้ว"})
+		return
+	}
+
 	// ==========================================
 	// 3. จัดการไฟล์ลายเซ็นใหม่ (ถ้ามีการส่งมาทับของเดิม)
 	// ==========================================
@@ -528,4 +569,36 @@ func (h *LeaveHandler) CancelLeaveRequest(c *gin.Context) {
     c.JSON(http.StatusOK, gin.H{
         "message": "ยกเลิกใบลาสำเร็จ", // เปลี่ยนข้อความให้ซอฟต์ลง
     })
+}
+
+// GetOccupiedLeaveDates คืนช่วงวันที่ผู้ใช้ลาไปแล้ว ให้ปฏิทินฝั่งแอปปิดวันตั้งแต่ต้นทาง
+//
+// 🚩 (2026-08-26) เดิมปฏิทินเลือกวันไหนก็ได้ ผู้ใช้กรอกครบ เซ็นชื่อ กดส่ง แล้วค่อย
+// โดน 409 ตีกลับ — เสียเวลาเปล่าทั้งที่รู้ได้ตั้งแต่ต้น
+//
+// ตั้งใจคืน "ช่วง" ดิบๆ พร้อมธงครึ่งวัน ไม่ใช่ลิสต์วันที่แบนๆ เพราะฝั่งแอปต้องรู้ว่า
+// วันนั้นเต็มวันหรือเหลือครึ่ง ถึงจะตัดสินได้ว่าควรปิดหรือปล่อยให้เลือก
+func (h *LeaveHandler) GetOccupiedLeaveDates(c *gin.Context) {
+	userID := c.MustGet("user_id").(string)
+
+	ranges, err := h.repo.GetOccupiedLeaveRanges(userID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "ดึงข้อมูลวันลาไม่สำเร็จ", "details": err.Error()})
+		return
+	}
+
+	loc, _ := time.LoadLocation("Asia/Bangkok")
+	out := make([]map[string]interface{}, 0, len(ranges))
+	for _, r := range ranges {
+		out = append(out, map[string]interface{}{
+			"date-from":         r.DateFrom.In(loc).Format("2006-01-02"),
+			"date-to":           r.DateTo.In(loc).Format("2006-01-02"),
+			"from-date-morning": r.FromDateMorning,
+			"to-date-morning":   r.ToDateMorning,
+			"leave-type":        r.LeaveType,
+			"status":            r.Status,
+		})
+	}
+
+	c.JSON(http.StatusOK, gin.H{"data": out})
 }
