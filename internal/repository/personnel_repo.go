@@ -305,7 +305,19 @@ func (r *PersonnelRepo) GetUsers(managerID string) ([]map[string]interface{}, er
 }
 
 
+// CheckApprovalPermission บอกว่า requester อนุมัติคำขอของ target ได้ไหม (1 = ได้)
+//
+// 🚩 ต้องมิเรอร์ LeaveApprovalRepo.canApprove / AttendanceApprovalRepo.canApprove ให้ครบ
+// ทุกข้อ เพราะสองตัวนั้นคือคนบังคับใช้จริงตอนกด ส่วนตัวนี้แค่บอกแอปว่าจะโชว์ปุ่มไหม
+// — ต่างกันเมื่อไหร่ = ปุ่มโผล่แล้วกดได้ 403
 func (r *PersonnelRepo) CheckApprovalPermission(requesterID string, targetID string) (int, error) {
+	// 🚩 (2026-08-28) เดิมขาดข้อนี้ไปข้อเดียว ทำให้ admin เปิดหน้าข้อมูลบุคลากร
+	// "ของตัวเอง" แล้วเห็นปุ่มอนุมัติบนคำขอตัวเอง ทั้งที่ canApprove กันไว้เสมอ
+	// (หน้าอนุมัติไม่เจอเพราะเส้นนั้นใช้ canApprove ตรงๆ อยู่แล้ว)
+	if requesterID == targetID {
+		return 0, nil
+	}
+
 	var adminCount int64
 	r.db.Table("user_roles ur").Joins("JOIN role r ON ur.role_id = r.role_id").
 		Where("ur.user_id = ? AND r.role_type = ?", requesterID, "admin").Count(&adminCount)
