@@ -390,6 +390,15 @@ func (r *LeaveApprovalRepo) GetRequestDetail(managerID string, reqID int, baseUR
             "approver":     app.ApproverName,
             "reason":       app.Reason,
             "approve-date": approveDateStr,
+            // 🚩 (2026-08-28) สิทธิ์อนุมัติ "ของคำขอใบนี้" — ไม่ใช่ของคนดูโดยรวม
+            //
+            // checkPermission (ดูได้) กับ canApprove (อนุมัติได้) ใช้เงื่อนไขคนละชุด
+            // คนที่ผูกกับลูกน้องผ่าน role ที่ไม่ใช่ 'main' จึงเปิดดูคำขอได้แต่กดอนุมัติ
+            // ไม่ผ่าน ฝั่งแอปเคยเดาเอาเองจาก role type รวมของผู้ใช้
+            // (roleType.any(admin/main)) ซึ่งตอบเป็นรายคนไม่ใช่รายคำขอ — คนที่มีทั้ง
+            // role 'main' (คุมทีมอื่น) และ role อื่นที่คุม A จึงเห็นปุ่มบนคำขอของ A
+            // ทั้งที่กดแล้วได้ 403 ตอบค่านี้มาให้แอปใช้ตรงๆ จะได้ไม่ต้องเดา
+            "can-approve": r.canApprove(managerID, req.UserID),
         },
     }, nil
 }

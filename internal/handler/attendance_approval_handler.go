@@ -81,6 +81,13 @@ func (h *AttendanceApprovalHandler) ApproveReject(c *gin.Context) {
 	status := c.PostForm("status")
 	reason := c.PostForm("reason")
 
+	// 🚩 (2026-08-28) ตรวจ status เหมือนฝั่งใบลา — เดิมรับค่าอะไรก็ได้แล้วเขียนลงฐาน
+	// (ดูเหตุผลเต็มใน leave_approval_handler.go)
+	if status != "approved" && status != "rejected" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be either 'approved' or 'rejected'"})
+		return
+	}
+
 	var signaturePath string
 	file, err := c.FormFile("signature-approval")
 	if err == nil {

@@ -225,6 +225,9 @@ func (r *AttendanceApprovalRepo) GetRequestDetail(managerID string, reqID int, b
             "approver":     approverName,
             "reason":       app.Reason,
             "approve-date": approveDateStr,
+            // 🚩 (2026-08-28) สิทธิ์อนุมัติรายคำขอ — เหตุผลเดียวกับฝั่งใบลา
+            // (ดู leave_approval_repo.go GetRequestDetail)
+            "can-approve": r.canApprove(managerID, req.UserID),
         },
         "user-detail": map[string]interface{}{
             "avatar-url": req.Avatar,

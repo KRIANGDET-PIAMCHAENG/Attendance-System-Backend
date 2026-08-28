@@ -102,6 +102,16 @@ func (h *LeaveApprovalHandler) ApproveReject(c *gin.Context) {
 	status := c.PostForm("status")
 	reason := c.PostForm("reason")
 
+	// 🚩 (2026-08-28) เดิมไม่ได้ตรวจ status เลย — ส่งค่าอะไรมาก็ถูกเขียนลง
+	// leave_requests.status ตรงๆ (เจอตอนยิง status=__probe__ ทดสอบสิทธิ์ แล้วคำขอ
+	// กลายเป็นสถานะที่ไม่มีอยู่จริง ทั้งแอปและ backend ไม่มีที่ไหนรู้จัก)
+	// คำขอที่โดนแบบนี้จะค้างถาวร: ไม่นับเป็น pending อีกต่อไปจึงหลุดจากหน้าอนุมัติ
+	// แต่ก็ไม่ใช่ approved/rejected เจ้าของคำขอเลยไม่ได้คำตอบและไม่มีใครกดต่อได้
+	if status != "approved" && status != "rejected" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "status must be either 'approved' or 'rejected'"})
+		return
+	}
+
 	// 🌟 จัดการ File Upload (ลายเซ็น)
 	var signaturePath string
 	file, err := c.FormFile("signature-approval")
