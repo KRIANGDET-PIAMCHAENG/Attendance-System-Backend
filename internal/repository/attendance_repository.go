@@ -17,9 +17,8 @@ type RecordAttendanceRequest struct {
 
 func (r *UserRepo) RecordAttendance(userID string, req RecordAttendanceRequest) error {
 	
-	// 1. Parse ISO String เป็น Time Object
-	parsedTime, err := time.Parse(time.RFC3339, req.Timestamp)
-	if err != nil {
+	// 1. ยังคง parse timestamp ที่ client ส่งมาเพื่อ "ตรวจรูปแบบ" เท่านั้น
+	if _, err := time.Parse(time.RFC3339, req.Timestamp); err != nil {
 		return errors.New("Invalid timestamp format (ISO 8601 required)")
 	}
 
@@ -31,13 +30,30 @@ func (r *UserRepo) RecordAttendance(userID string, req RecordAttendanceRequest) 
 	if err2 != nil {
 		loc = time.FixedZone("UTC+7", 7*60*60)
 	}
-	localTime := parsedTime.In(loc)
+
+	// 🚩 แก้ (2026-09-01) **ใช้เวลาของเซิร์ฟเวอร์ ไม่ใช่ค่าที่ client ส่งมา**
+	// เดิมเอา req.Timestamp มาเขียนลงฐานตรงๆ = ผู้ถูกวัดเป็นคนกำหนดเวลาเข้างาน
+	// ของตัวเอง ยิง API ระบุเวลาไหนก็ได้ ระบบลงเวลาแบบนั้นไม่มีความหมาย
+	// ค่าที่ client ส่งมาเหลือไว้แค่ตรวจรูปแบบ (กัน client รุ่นเก่าพัง)
+	localTime := time.Now().In(loc)
 
 	// 3. แยกชิ้นส่วน Date และ Time
 	dateOnly := localTime.Format("2006-01-02") // "2026-02-18"
 	timeOnly := localTime.Format("15:04:05")   // "10:30:00"
 
-	// 4. บันทึกลง DB
+	// 4. ตรวจกติกาก่อนเขียนเสมอ — ปุ่มในแอปเป็นแค่ UX ไม่ใช่การบังคับ
+	var existing entity.Attendance
+	found := r.db.Where("user_id = ? AND date = ?", userID, dateOnly).First(&existing).Error == nil
+
+	if err := CheckAttendanceAllowed(
+		r.db, userID, req.Type, localTime,
+		found && existing.CheckIn != "",
+		found && existing.CheckOut != nil && *existing.CheckOut != "",
+	); err != nil {
+		return err
+	}
+
+	// 5. บันทึกลง DB
 	if req.Type == "CHECK_IN" {
 		attendance := entity.Attendance{
 			UserID:  userID,

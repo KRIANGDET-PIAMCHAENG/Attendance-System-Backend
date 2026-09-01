@@ -622,6 +622,14 @@ func (h *UserHandler) RecordAttendanceHandler(c *gin.Context) {
 	userID := c.MustGet("user_id").(string)
 
 	if err := h.repo.RecordAttendance(userID, req); err != nil {
+		// 🚩 (2026-09-01) แยก "ผู้ใช้ทำผิดกติกา" ออกจาก "ระบบพัง"
+		// เดิมเหมาเป็น 500 หมด แอปเลยขึ้น "เกิดข้อผิดพลาด" ทั้งที่เหตุผลจริง
+		// (ลาทั้งวัน / ยังไม่ถึงเวลาเลิกงาน / เช็คอินไปแล้ว) บอกผู้ใช้ได้ตรงๆ
+		var ruleErr *repository.AttendanceRuleError
+		if errors.As(err, &ruleErr) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": ruleErr.Reason})
+			return
+		}
 		c.JSON(500, gin.H{"error": "Failed to record", "details": err.Error()})
 		return
 	}
@@ -697,17 +705,35 @@ func (h *UserHandler) GetMyAttendanceHistory(c *gin.Context) {
 	}
 
 	// 4.2 เอาข้อมูลการลา (Leaves) มาผสมทับลงไป
+	//
+	// อ่านเวลาครึ่งวันจาก config ครั้งเดียวนอกลูป (ค่าเดียวกันทุกวันในรอบนี้)
+	timeCfg := h.repo.AttendanceTimeConfig()
+	morningEndMin := timeCfg.CheckOutLeaveTime.Minutes()   // ครึ่งเช้าจบเมื่อไหร่ (default 12:00)
+	afternoonStartMin := timeCfg.CheckInLeaveTime.Minutes() // ครึ่งบ่ายเริ่มเมื่อไหร่ (default 13:00)
+
 	for _, l := range leaves {
 		// วนลูปตั้งแต่วันที่เริ่มลา จนถึง วันที่สิ้นสุดการลา
 		for d := l.DateFrom; !d.After(l.DateTo); d = d.AddDate(0, 0, 1) {
 			dateStr := d.Format("2006-01-02")
 			
 			// 🌟 คาดเดาประเภทการลาจากเวลา
-			period := "FULL_DAY" 
+			//
+			// 🚩 แก้ (2026-09-01) เดิมฝังเลข 12 กับ 13 ไว้ตรงๆ ทั้งที่ config มี
+			// check-out-leave-time (จบครึ่งเช้า) และ check-in-leave-time (เริ่มครึ่งบ่าย)
+			// ให้ admin ตั้งอยู่แล้ว -> ย้ายเวลาครึ่งวันเป็น 11:30/12:30 หน้านี้จะจำแนกผิด
+			// ในขณะที่หน้าเช็คอินของแอปใช้ค่าใหม่ถูกต้อง สองที่เลยไม่ตรงกัน
+			//
+			// และเทียบเป็น "นาทีรวม" ไม่ใช่ `.Hour()` เพราะของเดิมมีช่องโหว่:
+			// ลาที่จบ 12:30 ตกไปเป็น FULL_DAY เงียบๆ (12 ไม่ <= 12 เป็นเท็จ… ที่จริง
+			// จริง แต่ 12:59 ก็ยังนับเป็นครึ่งเช้าทั้งที่เลยเวลาไปแล้ว)
+			period := "FULL_DAY"
 			if l.DateFrom.Format("2006-01-02") == l.DateTo.Format("2006-01-02") {
-				if l.DateTo.Hour() <= 12 {
+				endMin := l.DateTo.Hour()*60 + l.DateTo.Minute()
+				startMin := l.DateFrom.Hour()*60 + l.DateFrom.Minute()
+
+				if endMin <= morningEndMin {
 					period = "MORNING"
-				} else if l.DateFrom.Hour() >= 13 {
+				} else if startMin >= afternoonStartMin {
 					period = "AFTERNOON"
 				}
 			}
