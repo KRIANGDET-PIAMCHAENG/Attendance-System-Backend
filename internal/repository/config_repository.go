@@ -385,3 +385,69 @@ func ApplyBudgetYearChange(db *gorm.DB, mode string) error {
 	return db.Table("budget_years").Where("year = ?", cur.Year).
 		Update("date_end", dstr(newEnd)).Error
 }
+// --- attendance_time: ตัวอ่านกลาง ------------------------------------------
+
+// AttendanceTimeConfig คือค่าเวลาทำงานที่ admin ตั้งได้ในหน้า "ตั้งค่าการลงชื่อเข้า-ออกงาน"
+//
+// 🚩 (2026-09-01) เพิ่มตัวนี้เพราะเดิม**ไม่มีตัวอ่านกลาง** ใครอยากใช้ก็ไปอ่าน
+// system_configs เองบ้าง หรือฝังตัวเลขไว้ตรงๆ บ้าง ผลคือแก้ config แล้วพฤติกรรม
+// เปลี่ยนไม่ครบ — บางหน้าใช้ค่าใหม่ บางหน้ายังใช้ค่าที่ฝังไว้ เช่น
+//   - personnel_repo นับขาดงานด้วยเลข 16 ที่ฝังไว้ ทั้งที่ไฟล์เดียวกันอ่าน config
+//     มาใช้กับ "เวลาเข้างาน" อยู่แล้ว
+//   - user_handler จำแนกลาครึ่งวันด้วยเลข 12/13 ที่ฝังไว้ ทั้งที่ config มี
+//     check-out-leave-time / check-in-leave-time ให้ตั้งอยู่แล้ว
+type AttendanceTimeConfig struct {
+	CutoffTime        TimePairValue `json:"cutoff-time"`
+	CheckInTime       TimePairValue `json:"check-in-time"`
+	CheckOutTime      TimePairValue `json:"check-out-time"`
+	CheckInLeaveTime  TimePairValue `json:"check-in-leave-time"`
+	CheckOutLeaveTime TimePairValue `json:"check-out-leave-time"`
+	AutoCheckout      bool          `json:"auto-checkout"`
+}
+
+// TimePairValue เก็บเวลาแบบ ชั่วโมง/นาที ตามรูปแบบที่เก็บใน system_configs
+type TimePairValue struct {
+	Hour   int `json:"hour"`
+	Minute int `json:"minute"`
+}
+
+// Minutes คืนเวลาเป็นนาทีนับจากเที่ยงคืน — ใช้เทียบเวลาให้ครบทั้งชั่วโมงและนาที
+// (เทียบแค่ `.Hour` เป็นบั๊กที่เคยเจอมาแล้วทั้งใน validation และในตรรกะนับขาดงาน)
+func (t TimePairValue) Minutes() int { return t.Hour*60 + t.Minute }
+
+// defaultAttendanceTime คือค่าที่ใช้เมื่อยังไม่เคยตั้ง config หรืออ่าน/แปลงไม่ผ่าน
+// ตรงกับค่า default ใน handler (GetAttendanceTime) เพื่อไม่ให้สองที่ตอบไม่ตรงกัน
+func defaultAttendanceTime() AttendanceTimeConfig {
+	return AttendanceTimeConfig{
+		CutoffTime:        TimePairValue{Hour: 0, Minute: 0},
+		CheckInTime:       TimePairValue{Hour: 8, Minute: 30},
+		CheckOutTime:      TimePairValue{Hour: 16, Minute: 30},
+		CheckInLeaveTime:  TimePairValue{Hour: 13, Minute: 0},
+		CheckOutLeaveTime: TimePairValue{Hour: 12, Minute: 0},
+	}
+}
+
+// ReadAttendanceTimeConfig อ่าน config เวลาทำงาน — คืนค่า default เมื่ออ่านไม่ได้
+// ไม่คืน error เพราะทุกจุดที่เรียกใช้ต้องเดินต่อได้เสมอ (เป็นค่าประกอบการคำนวณ
+// ไม่ใช่ข้อมูลหลัก) การล้มเหลวเงียบๆ ตรงนี้ปลอดภัยกว่าการทำทั้ง endpoint พัง
+func ReadAttendanceTimeConfig(db *gorm.DB) AttendanceTimeConfig {
+	cfg := defaultAttendanceTime()
+
+	var raw string
+	if err := db.Table("system_configs").
+		Select("config_value").
+		Where("config_key = ?", "attendance_time").
+		Scan(&raw).Error; err != nil || raw == "" {
+		return cfg
+	}
+
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return defaultAttendanceTime()
+	}
+	return cfg
+}
+
+// AttendanceTimeConfig ให้ handler ที่ถือ UserRepo อยู่เรียกใช้ได้โดยไม่ต้องรู้จัก db
+func (r *UserRepo) AttendanceTimeConfig() AttendanceTimeConfig {
+	return ReadAttendanceTimeConfig(r.db)
+}

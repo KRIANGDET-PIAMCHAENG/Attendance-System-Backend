@@ -840,22 +840,15 @@ func (r *PersonnelRepo) GetPersonnelStatistic(managerID, personnelID string, tar
 		}
 	}
 
-	// 3. ⏱️ โหลด Config เวลาเข้างาน
-	var attConfig struct {
-		CheckInTime struct {
-			Hour   int `json:"hour"`
-			Minute int `json:"minute"`
-		} `json:"check-in-time"`
-	}
-	attConfig.CheckInTime.Hour = 8 // Default 08:30
-	attConfig.CheckInTime.Minute = 30
-
-	var rawAtt string
-	r.db.Table("system_configs").Where("config_key = 'attendance_time'").Select("config_value").Scan(&rawAtt)
-	if rawAtt != "" {
-		json.Unmarshal([]byte(rawAtt), &attConfig)
-	}
+	// 3. ⏱️ โหลด Config เวลาทำงาน
+	//
+	// 🚩 แก้ (2026-09-01) เดิมตรงนี้อ่าน system_configs เองและดึงมาแค่ `check-in-time`
+	// ค่าอื่นในชุดเดียวกันเลยไม่มีใครใช้ — จุดนับขาดงานข้างล่างจึงฝังเลข 16 ไว้แทน
+	// ตอนนี้ใช้ตัวอ่านกลาง `ReadAttendanceTimeConfig` ตัวเดียวกับที่ user_handler ใช้
+	attConfig := ReadAttendanceTimeConfig(r.db)
 	checkInLimit, _ := time.Parse("15:04:05", fmt.Sprintf("%02d:%02d:00", attConfig.CheckInTime.Hour, attConfig.CheckInTime.Minute))
+	// เกณฑ์สายสำหรับวันที่ลาครึ่งเช้า (เริ่มงานตอนบ่าย)
+	checkInLeaveLimit, _ := time.Parse("15:04:05", fmt.Sprintf("%02d:%02d:00", attConfig.CheckInLeaveTime.Hour, attConfig.CheckInLeaveTime.Minute))
 
 	// 4. 🏖️ โหลดวันหยุดบริษัท/ราชการ
 	var holidays []time.Time
@@ -910,6 +903,12 @@ func (r *PersonnelRepo) GetPersonnelStatistic(managerID, personnelID string, tar
 
     leaveDaysMap := make(map[string]float64) // 🌟 พระเอกที่หายไป กลับมาแล้ว!
 
+    // 🚩 (2026-09-01) วันที่ "ลาครึ่งเช้า" = เจ้าตัวเริ่มงานตอนบ่าย เกณฑ์ตัดสินมาสาย
+    // ของวันนั้นจึงต้องเป็น check-in-leave-time (ค่าเริ่มต้น 13:00) ไม่ใช่ 08:30
+    // เดิมใช้ 08:30 กับทุกวัน -> คนลาครึ่งเช้าที่เช็คอิน 13:00 ตรงเวลาเป๊ะ
+    // ก็ถูกนับว่าสาย 4 ชั่วโมงครึ่งทุกครั้ง
+    morningLeaveDays := make(map[string]bool)
+
     for _, l := range leaves {
         for d := l.DateFrom; !d.After(l.DateTo); d = d.AddDate(0, 0, 1) {
             if d.Before(startDate) || d.After(endDate) {
@@ -925,7 +924,9 @@ func (r *PersonnelRepo) GetPersonnelStatistic(managerID, personnelID string, tar
                 dayVal -= 0.5 
             }
             if d.Format("2006-01-02") == l.DateTo.Format("2006-01-02") && l.ToDateMorning {
-                dayVal -= 0.5 
+                dayVal -= 0.5
+                // ลาจบตอนเที่ยง = ลาครึ่งเช้า -> วันนั้นเริ่มงานช่วงบ่าย
+                morningLeaveDays[dateStr] = true
             }
 
             if !d.After(now) {
@@ -966,7 +967,12 @@ func (r *PersonnelRepo) GetPersonnelStatistic(managerID, personnelID string, tar
 
             t, err := time.Parse("15:04:05", a.CheckIn)
             if err == nil {
-                if t.After(checkInLimit) {
+                // เกณฑ์สายของวันนั้น — ลาครึ่งเช้าใช้เวลาเข้างานช่วงบ่ายแทน
+                limit := checkInLimit
+                if morningLeaveDays[dateStr] {
+                    limit = checkInLeaveLimit
+                }
+                if t.After(limit) {
                     lateCount++
                 } else {
                     onTimeCount++
@@ -998,10 +1004,16 @@ func (r *PersonnelRepo) GetPersonnelStatistic(managerID, personnelID string, tar
             continue // ลาเต็มวันแล้ว ไม่ขาด
         }
 
-        // 💡 ดักบั๊ก UX: ถ้าเป็น "วันนี้" และยังไม่ถึงเวลาเลิกงาน (เช่น ยังไม่ 17:00)
-        // อย่าเพิ่งนับว่าขาดเพราะ record ไม่สมบูรณ์ (เพราะเขายังไม่กดออก)
-        // สมมติเวลาเลิกงานมาตรฐานคือ 16:00
-        if dateStr == now.Format("2006-01-02") && now.Hour() < 16 {
+        // 💡 ดักบั๊ก UX: ถ้าเป็น "วันนี้" และยังไม่ถึงเวลาเลิกงาน อย่าเพิ่งนับว่าขาด
+        // เพราะ record ยังไม่สมบูรณ์ (เขายังไม่กดออก)
+        //
+        // 🚩 แก้ (2026-09-01) เดิมฝังเลข 16 ไว้พร้อมคอมเมนต์ว่า "สมมติเวลาเลิกงาน
+        // มาตรฐานคือ 16:00" (และคอมเมนต์บรรทัดบนเขียน 17:00 ขัดกันเองอีก) ทั้งที่
+        // ไฟล์นี้โหลด config มาใช้อยู่แล้ว -> องค์กรที่เลิกงาน 18:00 จะถูกนับว่า
+        // ขาดงานตั้งแต่ 16:00 ทั้งที่ยังทำงานอยู่ ตอนนี้ใช้ `check-out-time` จริง
+        // และเทียบเป็นนาทีรวมเพื่อไม่ให้นาทีหล่นหายเหมือนที่อื่น
+        nowMin := now.Hour()*60 + now.Minute()
+        if dateStr == now.Format("2006-01-02") && nowMin < attConfig.CheckOutTime.Minutes() {
             continue
         }
 

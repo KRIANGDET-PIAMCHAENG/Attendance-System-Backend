@@ -129,10 +129,22 @@ func (h *ConfigHandler) UpdateAttendanceTime(c *gin.Context) {
 		return
 	}
 
-	// 2. Logic Validation เพิ่มเติม (ถ้ามี) 
-    // เช่น เวลาเข้างานต้องมาก่อนเวลาเลิกงาน
-	if req.CheckInTime.Hour > req.CheckOutTime.Hour {
+	// 2. Logic Validation เพิ่มเติม
+	//
+	// 🚩 แก้ (2026-09-01) เดิมเทียบแค่ `.Hour` เฉยๆ นาทีไม่เคยถูกดู
+	// -> ตั้งเข้างาน 16:45 / ออกงาน 16:30 ผ่านได้ เพราะ 16 > 16 เป็นเท็จ
+	// ตอนนี้เทียบเป็นนาทีรวมทั้งคู่ และรวมกรณีเท่ากันด้วย (เข้า = ออก ไม่มีความหมาย)
+	minutesOf := func(t entity.TimePair) int { return t.Hour*60 + t.Minute }
+
+	if minutesOf(req.CheckInTime) >= minutesOf(req.CheckOutTime) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Check-in time must be before check-out time"})
+		return
+	}
+
+	// เวลาของ "ลาครึ่งวัน" ต้องอยู่ในกรอบเวลาทำงาน และครึ่งเช้าต้องจบก่อนครึ่งบ่ายเริ่ม
+	// (ค่าพวกนี้ถูกใช้ตัดสินสถานะปุ่มเช็คอินและจำแนกประเภทการลา ถ้าตั้งกลับหัวจะเพี้ยนเงียบๆ)
+	if minutesOf(req.CheckOutLeaveTime) >= minutesOf(req.CheckInLeaveTime) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Morning-leave end time must be before afternoon-leave start time"})
 		return
 	}
 
