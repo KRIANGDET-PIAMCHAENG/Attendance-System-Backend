@@ -90,6 +90,16 @@ func (h *AttendanceApprovalHandler) ApproveReject(c *gin.Context) {
 
 	var signaturePath string
 	file, err := c.FormFile("signature-approval")
+
+	// 🚩 (2026-09-01) บังคับ approve-need-signature ที่ backend ด้วย — เดิมเช็คแค่ใน
+	// แอป (attendance_detail_popup.dart) ยิง API ตรงโดยไม่แนบลายเซ็นก็อนุมัติผ่าน
+	// รูปแบบเดียวกับ request-need-signature ที่ปิดช่องไปแล้วตอนสร้างคำขอ
+	if h.repo.ApproveSignatureRequired() && err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาแนบลายเซ็นผู้อนุมัติ"})
+		return
+	}
+	// อ่าน config ไม่ได้ = ไม่บังคับเพิ่ม ปล่อยผ่านเหมือนเดิม (แนวเดียวกับจุดอื่น)
+
 	if err == nil {
 		now := time.Now()
 		uploadDir := fmt.Sprintf("uploads/signatures/%04d/%02d", now.Year(), now.Month())

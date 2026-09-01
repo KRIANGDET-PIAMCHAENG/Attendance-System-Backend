@@ -115,6 +115,15 @@ func (h *LeaveApprovalHandler) ApproveReject(c *gin.Context) {
 	// 🌟 จัดการ File Upload (ลายเซ็น)
 	var signaturePath string
 	file, err := c.FormFile("signature-approval")
+
+	// 🚩 (2026-09-01) บังคับ approve-need-signature ที่ backend ด้วย — เดิมเช็คแค่ใน
+	// แอป (leave_approval_detail_popup.dart) ยิง API ตรงโดยไม่แนบลายเซ็นก็อนุมัติผ่าน
+	// ค่านี้ตั้งแยกตามประเภทการลาใน leave_config จึงดูจากใบที่กำลังอนุมัติ
+	if h.repo.ApproveSignatureRequired(reqID) && err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "กรุณาแนบลายเซ็นผู้อนุมัติ"})
+		return
+	}
+
 	if err == nil {
 		now := time.Now()
 		uploadDir := fmt.Sprintf("uploads/signatures/%04d/%02d", now.Year(), now.Month())
