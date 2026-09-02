@@ -35,6 +35,36 @@ var ErrDuplicateUserID = errors.New("เลขประจำตัวประ�
 // สำคัญ: ป้องกันด้วย เพราะ login (GetUserInfoByEmail) หาแค่ WHERE email = ? LIMIT 1 — ถ้าซ้ำจะสุ่มได้คนละบัญชี
 var ErrDuplicateEmail = errors.New("อีเมลนี้มีอยู่ในระบบแล้ว")
 
+// AllLeaveTypeNames คืนชื่ออังกฤษของประเภทการลาทั้งหมดตามลำดับ id
+//
+// 🚩 (2026-09-03) เดิมรายชื่อนี้ถูกเขียนตายไว้ 2 ที่ (leave_approval_repo.go และ
+// personnel_repo.go) และอีกชุดใน config_handler.go กับ CreateUserFull — เพิ่ม
+// ประเภทการลาทีนึงต้องไล่แก้ทุกจุด ลืมจุดเดียวก็กลายเป็นประเภทที่ "มีในระบบแต่
+// ไม่โผล่ในสถิติ/ไม่ได้โควตาตอนสร้างผู้ใช้"
+func AllLeaveTypeNames(db *gorm.DB) []string {
+	var names []string
+	db.Table("leave_types").Order("id").Pluck("name_en", &names)
+	return names
+}
+
+// LeaveTypeDefaultDays คืนโควตาตั้งต้นของแต่ละประเภท (name_en -> วัน)
+// ประเภทที่ยังไม่ได้ตั้งค่าจะไม่อยู่ในแมป
+func LeaveTypeDefaultDays(db *gorm.DB) map[string]float64 {
+	var rows []struct {
+		NameEn      string   `gorm:"column:name_en"`
+		DefaultDays *float64 `gorm:"column:default_days"`
+	}
+	db.Table("leave_types").Select("name_en, default_days").Scan(&rows)
+
+	out := make(map[string]float64, len(rows))
+	for _, r := range rows {
+		if r.DefaultDays != nil {
+			out[r.NameEn] = *r.DefaultDays
+		}
+	}
+	return out
+}
+
 // IsLeaveOverdue: จุดรวมตรรกะเดียวว่าใบลาที่ pending ถือว่า "เลยกำหนด" (overdue) หรือไม่
 // (เดิมกระจาย copy กันหลายจุดใน leave_handler.go / leave_approval_repo.go / personnel_repo.go —
 // บางจุด (personnel_repo.go) ลืมเช็ค allow-retroactive ทำให้ผลไม่ตรงกันระหว่างมุมมองพนักงาน/หัวหน้า)

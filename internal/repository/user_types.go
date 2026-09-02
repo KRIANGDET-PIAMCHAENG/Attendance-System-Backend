@@ -127,13 +127,36 @@ type UpdateRoleFullRequest struct {
 	Members []MemberIDReq `json:"members"` // รับเป็น Array Object: [{"id": "..."}]
 }
 
+// MaxLeavePart โควตาที่ฟอร์มส่งมา
+//
+// 🚩 (2026-09-03) เปลี่ยนเป็น pointer เพื่อแยก "ไม่ได้ส่งฟิลด์นี้มา" (nil) ออกจาก
+// "ตั้งใจให้เป็น 0" — ค่าที่ไม่ได้ส่งจะตกไปใช้ default_days ของประเภทนั้นแทน
+// (ดู CreateUserFull) เดิมทั้งสองกรณีหน้าตาเหมือนกันหมดคือ 0
 type MaxLeavePart struct {
-	Sick      float64 `json:"sick"`
-	Personal  float64 `json:"personal"`
-	Vacation  float64 `json:"vacation"`
-	Maternity float64 `json:"maternity"`
-	Paternity float64 `json:"paternity"`
-	Parental  float64 `json:"parental"`
+	Sick           *float64 `json:"sick"`
+	Personal       *float64 `json:"personal"`
+	Vacation       *float64 `json:"vacation"`
+	Maternity      *float64 `json:"maternity"`
+	Paternity      *float64 `json:"paternity"`
+	Parental       *float64 `json:"parental"`
+	Ordination     *float64 `json:"ordination"`
+	Military       *float64 `json:"military"`
+	Rehabilitation *float64 `json:"rehabilitation"`
+}
+
+// ByName แปลงเป็นแมป name_en -> วัน เฉพาะฟิลด์ที่ถูกส่งมาจริง
+func (m MaxLeavePart) ByName() map[string]float64 {
+	out := map[string]float64{}
+	for name, v := range map[string]*float64{
+		"sick": m.Sick, "personal": m.Personal, "vacation": m.Vacation,
+		"maternity": m.Maternity, "paternity": m.Paternity, "parental": m.Parental,
+		"ordination": m.Ordination, "military": m.Military, "rehabilitation": m.Rehabilitation,
+	} {
+		if v != nil {
+			out[name] = *v
+		}
+	}
+	return out
 }
 
 type UserInfoPart struct {

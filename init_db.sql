@@ -751,12 +751,15 @@ COPY public.leave_requests (id, user_id, leave_type, date_from, date_to, from_da
 --
 
 COPY public.leave_types (id, name_en, name_th, default_days) FROM stdin;
-1	sick	ลาป่วย	\N
-2	personal	ลากิจ	\N
-3	vacation	พักผ่อน	\N
-4	maternity	ลาคลอดบุตร	\N
-5	paternity	ลาดูแลภรรยาคลอด	\N
-6	parental	ลาเลี้ยงดูบุตร	\N
+1	sick	ลาป่วย	60
+2	personal	ลากิจส่วนตัว	45
+3	vacation	ลาพักผ่อน	30
+4	maternity	ลาคลอดบุตร	180
+5	paternity	ลาไปช่วยเหลือภริยาที่คลอดบุตร	60
+6	parental	ลากิจเพื่อเลี้ยงดูบุตร	150
+7	military	ลาเข้ารับการตรวจเลือกเตรียมทหาร	365
+8	ordination	ลาอุปสมบทหรือการลาไปประกอบพิธีฮัจย์	120
+9	rehabilitation	ลาไปฟื้นฟูสมรรถภาพด้านอาชีพ	365
 \.
 
 
@@ -791,7 +794,7 @@ COPY public.subordinate_manager_roles (subordinate_id, manager_role_id, created_
 
 COPY public.system_configs (config_key, config_value, updated_at) FROM stdin;
 attendance_request	{"evidence-file": true, "specify-remark": true, "required-remark": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": false, "specify-approval-reason": true}	2026-03-07 13:11:10.557421
-leave_config	{"sick": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": true, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}, "parental": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}, "personal": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}, "vacation": {"evidence-file": false, "specify-remark": false, "required-remark": false, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": false}, "maternity": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}, "paternity": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}}	2026-02-28 13:54:05.214133
+leave_config	{"sick": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": true, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}, "military": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}, "parental": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}, "personal": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}, "vacation": {"evidence-file": false, "specify-remark": false, "required-remark": false, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": false}, "maternity": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}, "paternity": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}, "ordination": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}, "rehabilitation": {"evidence-file": true, "specify-remark": true, "required-remark": true, "allow-retroactive": false, "approve-need-signature": true, "request-need-signature": true, "required-evidence-file": true}}	2026-02-28 13:54:05.214133
 attendance_time	{"cutoff-time": {"hour": 0, "minute": 0}, "auto-checkout": false, "check-in-time": {"hour": 8, "minute": 30}, "check-out-time": {"hour": 16, "minute": 30}, "check-in-leave-time": {"hour": 13, "minute": 0}, "check-out-leave-time": {"hour": 12, "minute": 0}}	2026-02-24 06:53:20.583564
 budget_year	{"day": 1, "month": 10}	2026-06-30 16:29:15.538114
 \.
@@ -884,7 +887,7 @@ SELECT pg_catalog.setval('public.leave_requests_id_seq', 1, false);
 -- Name: leave_types_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
 --
 
-SELECT pg_catalog.setval('public.leave_types_id_seq', 6, true);
+SELECT pg_catalog.setval('public.leave_types_id_seq', 9, true);
 
 
 --

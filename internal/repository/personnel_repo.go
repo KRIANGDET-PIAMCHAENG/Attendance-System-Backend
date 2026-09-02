@@ -1062,7 +1062,7 @@ func (r *PersonnelRepo) GetPersonnelStatistic(managerID, personnelID string, tar
     }
 
     // --- 🌟 แก้ไขส่วนที่ 10: ประกอบร่าง JSON ---
-    allLeaveTypes := []string{"sick", "personal", "vacation", "maternity", "paternity", "parental"}
+    allLeaveTypes := AllLeaveTypeNames(r.db)
     leavesMap := make(map[string]interface{})
     totalLeaveDays := 0.0
     totalOverLeave := 0.0

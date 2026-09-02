@@ -205,7 +205,7 @@ func (r *LeaveApprovalRepo) GetUserDetail(managerID, targetUserID string) (map[s
         Scan(&balances)
 
     leaveInfo := make(map[string]interface{})
-    allLeaveTypes := []string{"sick", "personal", "vacation", "maternity", "paternity", "parental"}
+    allLeaveTypes := AllLeaveTypeNames(r.db)
     for _, lt := range allLeaveTypes {
         leaveInfo[lt] = map[string]interface{}{"used_days": 0.0, "quota_days": 0.0}
     }

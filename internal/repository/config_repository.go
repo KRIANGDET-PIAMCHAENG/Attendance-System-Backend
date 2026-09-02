@@ -19,6 +19,10 @@ func NewConfigRepo(db *gorm.DB) *ConfigRepo {
 	return &ConfigRepo{db: db}
 }
 
+// DB เปิดให้ handler อ่านตารางประกอบได้ (เช่น รายชื่อประเภทการลา) โดยไม่ต้อง
+// ผูก repo อีกตัวเข้ามาเพียงเพื่อ query เดียว
+func (r *ConfigRepo) DB() *gorm.DB { return r.db }
+
 // SaveConfig บันทึกหรืออัปเดตค่า Config (Upsert)
 func (r *ConfigRepo) SaveConfig(key string, value interface{}) error {
 	// 1. แปลง Struct เป็น Map (JSON)

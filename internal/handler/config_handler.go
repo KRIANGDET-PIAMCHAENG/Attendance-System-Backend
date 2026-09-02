@@ -218,14 +218,11 @@ func (h *ConfigHandler) GetLeaveConfig(c *gin.Context) {
 			RequiredEvidenceFile: true,
 		}
 
-		// สร้าง Default Map
-		defaultConfig := entity.ConfigLeave{
-			"sick":      defaultSettings,
-			"personal":  defaultSettings,
-			"vacation":  defaultSettings,
-			"maternity": defaultSettings,
-			"paternity": defaultSettings,
-			"parental":  defaultSettings,
+		// สร้าง Default Map จากประเภทการลาที่มีจริงในระบบ
+		// (เดิมเขียนตายไว้ 6 ตัว เพิ่มประเภทใหม่แล้วจะไม่มี default ให้)
+		defaultConfig := entity.ConfigLeave{}
+		for _, name := range repository.AllLeaveTypeNames(h.repo.DB()) {
+			defaultConfig[name] = defaultSettings
 		}
 		c.JSON(http.StatusOK, defaultConfig)
 		return

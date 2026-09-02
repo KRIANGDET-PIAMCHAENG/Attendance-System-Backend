@@ -391,15 +391,17 @@ func (r *UserRepo) CreateUserFull(req CreateUserFullRequest) error {
 		// 	return err
 		// }
 
-		// D. Insert Max Leave (Map JSON key -> DB leave_types)
-		leaveMap := map[string]float64{
-			"sick":      req.MaxLeave.Sick,
-			"personal":  req.MaxLeave.Personal,
-			"vacation":  req.MaxLeave.Vacation,
-			"maternity": req.MaxLeave.Maternity,
-			"paternity": req.MaxLeave.Paternity,
-			"parental":  req.MaxLeave.Parental,
-		}
+		// D. ตั้งโควตาวันลาให้ครบทุกประเภทที่มีในระบบ
+		//
+		// 🚩 (2026-09-03) เดิมวนจากแมปที่เขียนตายไว้ 6 ประเภทตามฟิลด์ของฟอร์ม
+		// ประเภทที่เพิ่มเข้ามาทีหลังจึงไม่มีแถวใน leave_balances เลย ผลคือ
+		// GetLeaveBalanceInfo หาไม่เจอ (คืน 0/0) และตอนอนุมัติจะติด
+		// "ไม่พบข้อมูลโควตาลาของพนักงานรายนี้" ทั้งที่เพิ่งสร้างผู้ใช้ไป
+		//
+		// ตอนนี้ไล่จากตาราง leave_types เป็นหลัก: ค่าที่ฟอร์มส่งมาถือว่าเป็นค่าที่
+		// admin ตั้งเอง ประเภทที่ฟอร์มไม่ได้ส่งใช้ default_days ของประเภทนั้น
+		defaults := LeaveTypeDefaultDays(tx)
+		override := req.MaxLeave.ByName()
 
 		// ใช้ปีปัจจุบันเป็นหลัก
 		currentYear, err := GetBudgetYear(tx, time.Now())
@@ -407,21 +409,28 @@ func (r *UserRepo) CreateUserFull(req CreateUserFullRequest) error {
 			return err // คืนค่า Error ถ้าดึง Config ไม่ผ่าน
 		}
 
-		for nameEn, days := range leaveMap {
-			var typeID int
-			// หา ID จากตาราง leave_types ...
-			if err := tx.Table("leave_types").Select("id").Where("LOWER(name_en) = LOWER(?)", nameEn).Scan(&typeID).Error; err == nil && typeID != 0 {
+		var types []struct {
+			ID     int    `gorm:"column:id"`
+			NameEn string `gorm:"column:name_en"`
+		}
+		if err := tx.Table("leave_types").Select("id, name_en").Order("id").Scan(&types).Error; err != nil {
+			return err
+		}
 
-				// Insert ลง leave_balances
-				if err := tx.Table("leave_balances").Create(map[string]interface{}{
-					"user_id":       req.ID,
-					"leave_type_id": typeID,
-					"year":          currentYear, // ✅ ค่าปีงบประมาณที่ถูกต้องจะลง Database ตรงนี้
-					"days_allowed":  days,
-					"days_used":     0,
-				}).Error; err != nil {
-					return err
-				}
+		for _, lt := range types {
+			days := defaults[lt.NameEn] // ไม่มี default = 0
+			if v, ok := override[lt.NameEn]; ok {
+				days = v
+			}
+
+			if err := tx.Table("leave_balances").Create(map[string]interface{}{
+				"user_id":       req.ID,
+				"leave_type_id": lt.ID,
+				"year":          currentYear, // ✅ ค่าปีงบประมาณที่ถูกต้องจะลง Database ตรงนี้
+				"days_allowed":  days,
+				"days_used":     0,
+			}).Error; err != nil {
+				return err
 			}
 		}
 
@@ -463,16 +472,8 @@ func (r *UserRepo) UpdateUserMaxLeave(userID string, req MaxLeavePart) error {
 			return errors.New("ไม่สามารถคำนวณปีงบประมาณได้")
 		}
 
-		leaveMap := map[string]float64{
-			"sick":      req.Sick,
-			"personal":  req.Personal,
-			"vacation":  req.Vacation,
-			"maternity": req.Maternity,
-			"paternity": req.Paternity,
-			"parental":  req.Parental,
-		}
-
-		for nameEn, days := range leaveMap {
+		// อัปเดตเฉพาะประเภทที่ถูกส่งมาจริง ประเภทที่ไม่ได้ส่งจะไม่ถูกแตะ
+		for nameEn, days := range req.ByName() {
 			var typeID int
 			// 1. หา typeID จากชื่อเหมือนเดิม
 			err := tx.Table("leave_types").Select("id").Where("LOWER(name_en) = LOWER(?)", nameEn).Scan(&typeID).Error
