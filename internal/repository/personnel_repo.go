@@ -47,11 +47,32 @@ func (r *PersonnelRepo) GetPending(managerID, personnelID string) ([]map[string]
 	}
 	var rows []Result
 
-	// 🌟 [แก้ตรงนี้] เพิ่มเงื่อนไข AND date_from >= ? (ดึงเฉพาะคิวที่ยังไม่ถึงวันลา)
-	r.db.Table("leave_requests").
-		Select("id, leave_type, date_from").
-		Where("user_id = ? AND status = 'pending' AND date_from >= ?", personnelID, time.Now()).
-		Scan(&rows)
+	// 🚩 แก้ (2026-09-02) เดิมกรอง `date_from >= now` ดื้อๆ = ใบที่เลยวันลาไปแล้ว
+	// และยังไม่มีใครอนุมัติ **หายจากกล่อง "รอดำเนินการ" ทั้งที่ยัง pending อยู่จริง**
+	// (ยังโผล่ใน "รายการล่าสุด" ข้างล่างพร้อมไอคอนนาฬิกาทราย จึงดูขัดกันเอง)
+	// ใบที่ค้างนานที่สุดคือใบที่ควรได้รับความสนใจที่สุด แต่กลับเป็นใบที่ถูกซ่อน
+	//
+	// นโยบาย: ใบที่เลยวันลาแล้วถือเป็น **overdue** ไม่ต้องอยู่ในคิว —
+	// **ยกเว้นประเภทที่ตั้ง `allow-retroactive` ไว้** (เช่นลาป่วย) ซึ่งลาย้อนหลัง
+	// ได้อยู่แล้วโดยออกแบบ จึงต้องอนุมัติได้เสมอไม่ว่าจะเลยวันลาไปนานแค่ไหน
+	//
+	// เกณฑ์เดียวกับ `IsLeaveOverdue()` ที่หน้าอื่นใช้ — ที่นี่ทำเป็นเงื่อนไขใน SQL
+	// เพราะกรองตั้งแต่ต้นทางถูกกว่าดึงมาทั้งหมดแล้วค่อยคัดใน Go
+	// ใช้รูปแบบเดียวกับ `leave_repository.go` (มุมมองพนักงาน) และ
+	// `leave_approval_repo.go` (หน้าอนุมัติ) ที่เขียนไว้แล้ว จะได้ไม่มีสามแบบ
+	// ในระบบเดียวแล้วเพี้ยนกันเงียบๆ เวลาแก้นโยบายทีหลัง
+	sql := `SELECT lr.id, lr.leave_type, lr.date_from
+            FROM leave_requests lr
+            CROSS JOIN (SELECT config_value FROM system_configs WHERE config_key = 'leave_config') sc
+            WHERE lr.user_id = ?
+              AND lr.status = 'pending'
+              AND (
+                  CAST(sc.config_value->lr.leave_type->>'allow-retroactive' AS BOOLEAN) = true
+                  OR lr.date_from >= CURRENT_TIMESTAMP
+              )
+            ORDER BY lr.date_from DESC`
+
+	r.db.Raw(sql, personnelID).Scan(&rows)
 
 	for _, row := range rows {
 		results = append(results, map[string]interface{}{
@@ -72,17 +93,32 @@ func (r *PersonnelRepo) GetRecent(managerID, personnelID, startDate, endDate str
 	results := []map[string]interface{}{}
 	now := time.Now()
 
-	// 🌟 [แก้ตรงนี้] ดึง status ไม่เท่ากับ pending หรือ (เป็น pending แต่ date_from ผ่านมาแล้ว)
-	query := r.db.Table("leave_requests").
-		Select("id, leave_type, date_from, status").
-		Where("user_id = ? AND (status != 'pending' OR (status = 'pending' AND date_from < ?))", personnelID, now)
+	// "รายการล่าสุด" กับ "รอดำเนินการ" ถูกออกแบบให้แบ่งกันคนละครึ่งพอดี ไม่ทับกัน
+	//
+	// 🚩 แก้ (2026-09-02) พอ `GetPending` รับใบประเภทที่ลาย้อนหลังได้เข้าคิวแล้ว
+	// เงื่อนไขเดิมตรงนี้ (`pending AND date_from < now`) ก็ยังกวาดใบเดียวกันมาด้วย
+	// ใบเลยโผล่ **ทั้งสองกล่องพร้อมกัน** ต้องตัดเงื่อนไขให้เป็นส่วนเติมเต็มของคิว
+	//
+	// เหลือในกล่องนี้เฉพาะ: ใบที่ปิดจบแล้ว + ใบที่ค้างจนเกินกำหนดจริงๆ (overdue)
+	// = pending ที่เลยวันลาแล้ว **และประเภทนั้นลาย้อนหลังไม่ได้**
+	query := r.db.Table("leave_requests lr").
+		Select("lr.id, lr.leave_type, lr.date_from, lr.status").
+		Joins(`CROSS JOIN (SELECT config_value FROM system_configs WHERE config_key = 'leave_config') sc`).
+		Where(`lr.user_id = ? AND (
+                  lr.status != 'pending'
+                  OR (
+                      lr.status = 'pending'
+                      AND lr.date_from < ?
+                      AND COALESCE(CAST(sc.config_value->lr.leave_type->>'allow-retroactive' AS BOOLEAN), false) = false
+                  )
+              )`, personnelID, now)
 
 	if startDate != "" && endDate != "" {
-		query = query.Where("date_from >= ? AND date_from <= ?", startDate, endDate)
+		query = query.Where("lr.date_from >= ? AND lr.date_from <= ?", startDate, endDate)
 	}
 
 	// 🌟 เรียงจากล่าสุดไปเก่าสุดให้ด้วย เผื่อ Frontend ไม่ได้เรียง
-	query = query.Order("date_from DESC")
+	query = query.Order("lr.date_from DESC")
 
 	type Result struct {
 		ID        int
