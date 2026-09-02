@@ -146,6 +146,10 @@ func (h *LeaveApprovalHandler) ApproveReject(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "You don't have permission to approve/reject this request"})
 			return
 		}
+		if errors.Is(err, repository.ErrAlreadyDecided) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

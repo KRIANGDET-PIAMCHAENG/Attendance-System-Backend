@@ -463,9 +463,11 @@ func (r *LeaveApprovalRepo) ApproveRejectRequest(managerID string, reqID int, st
             return ErrNoPermission
         }
 
-        // 🌟 ป้องกันการกดย้ำ: ถ้าอนุมัติไปแล้ว (approved) จะไม่บวกยอด used ซ้ำอีก
-        if oldReq.Status == "approved" && status == "approved" {
-            return errors.New("คำขอนี้ถูกอนุมัติไปเรียบร้อยแล้ว")
+        // ตัดสินได้เฉพาะใบที่ยังรออยู่ — ดูเหตุผลเต็มที่ ErrAlreadyDecided
+        // (ใบที่ "เลยกำหนด" ยังเป็น pending ใน DB จึงยังอนุมัติได้ตามนโยบาย
+        // ส่วน overdue เป็นสถานะที่คำนวณตอนแสดงผลเท่านั้น)
+        if oldReq.Status != "pending" {
+            return ErrAlreadyDecided
         }
 
         // 1. อัปเดตตาราง leave_requests

@@ -242,8 +242,19 @@ func (r *AttendanceApprovalRepo) ApproveRejectRequest(managerID string, reqID in
 		DateTo    time.Time `gorm:"column:date_to"`
 		StartTime string    `gorm:"column:start_time"`
 		EndTime   string    `gorm:"column:end_time"`
+		Status    string    `gorm:"column:status"`
 	}
-	r.db.Table("attendance_requests").Where("id = ?", reqID).First(&req)
+	// 🚩 (2026-09-02) เดิมกลืน error ของการอ่านทิ้ง — reqID ที่ไม่มีอยู่จริงจะได้
+	// struct เปล่า แล้วเดินต่อจนจบแบบ "สำเร็จ" ทั้งที่ไม่มีอะไรถูกอัปเดตเลย
+	if err := r.db.Table("attendance_requests").Where("id = ?", reqID).First(&req).Error; err != nil {
+		return err
+	}
+
+	// ตัดสินได้เฉพาะใบที่ยังรออยู่ — ฝั่งนี้เดิมไม่มีด่านอะไรเลยแม้แต่กันกดย้ำ
+	// (ดูเหตุผลเต็มที่ ErrAlreadyDecided)
+	if req.Status != "pending" {
+		return ErrAlreadyDecided
+	}
 
 	// 🚩 เช็คสิทธิ์ก่อนอนุมัติ/ปฏิเสธ: ต้องเป็น admin หรือหัวหน้าตัวจริงของเจ้าของคำขอ ห้าม self-approve
 	if !r.canApprove(managerID, req.UserID) {
