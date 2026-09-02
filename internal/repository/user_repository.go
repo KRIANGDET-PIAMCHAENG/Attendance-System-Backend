@@ -514,6 +514,18 @@ func (r *UserRepo) DeleteUser(userID string) error {
 			return err
 		}
 
+		// 2.1 ลบ session ที่ยังค้างอยู่
+		//
+		// 🚩 (2026-09-02) เดิมไม่ได้ลบ และตาราง refresh_tokens ก็ไม่มี FK ผูกกับ
+		// users เลย (ดู init_db.sql) — คนที่ถูกลบบัญชีไปแล้วจึงยังเอา refresh token
+		// ใบเดิมมาต่ออายุได้เรื่อยๆ ได้ access token ที่ไม่มี role (AllRole คืน
+		// ลิสต์ว่าง) แต่เข้า endpoint ที่ไม่ได้ตรวจ role ได้หมด
+		//
+		// ลบทิ้งเลยไม่ใช่แค่ mark revoked เพราะแถวแม่ใน users กำลังจะหายไปด้วย
+		if err := tx.Table("refresh_tokens").Where("user_id = ?", userID).Delete(nil).Error; err != nil {
+			return err
+		}
+
 		// 3. ลบข้อมูลส่วนตัว (Child Table)
 		if err := tx.Table("user_info").Where("user_id = ?", userID).Delete(nil).Error; err != nil {
 			return err
