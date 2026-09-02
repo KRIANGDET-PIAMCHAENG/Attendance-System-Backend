@@ -401,7 +401,6 @@ func ApplyBudgetYearChange(db *gorm.DB, mode string) error {
 //   - user_handler จำแนกลาครึ่งวันด้วยเลข 12/13 ที่ฝังไว้ ทั้งที่ config มี
 //     check-out-leave-time / check-in-leave-time ให้ตั้งอยู่แล้ว
 type AttendanceTimeConfig struct {
-	CutoffTime        TimePairValue `json:"cutoff-time"`
 	CheckInTime       TimePairValue `json:"check-in-time"`
 	CheckOutTime      TimePairValue `json:"check-out-time"`
 	CheckInLeaveTime  TimePairValue `json:"check-in-leave-time"`
@@ -423,7 +422,6 @@ func (t TimePairValue) Minutes() int { return t.Hour*60 + t.Minute }
 // ตรงกับค่า default ใน handler (GetAttendanceTime) เพื่อไม่ให้สองที่ตอบไม่ตรงกัน
 func defaultAttendanceTime() AttendanceTimeConfig {
 	return AttendanceTimeConfig{
-		CutoffTime:        TimePairValue{Hour: 0, Minute: 0},
 		CheckInTime:       TimePairValue{Hour: 8, Minute: 30},
 		CheckOutTime:      TimePairValue{Hour: 16, Minute: 30},
 		CheckInLeaveTime:  TimePairValue{Hour: 13, Minute: 0},

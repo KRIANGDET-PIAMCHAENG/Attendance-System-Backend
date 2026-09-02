@@ -15,7 +15,6 @@ import (
 
 func specConfig() AttendanceTimeConfig {
 	return AttendanceTimeConfig{
-		CutoffTime:        TimePairValue{Hour: 0, Minute: 0},
 		CheckInTime:       TimePairValue{Hour: 8, Minute: 30},
 		CheckOutTime:      TimePairValue{Hour: 16, Minute: 30},
 		CheckInLeaveTime:  TimePairValue{Hour: 13, Minute: 0},

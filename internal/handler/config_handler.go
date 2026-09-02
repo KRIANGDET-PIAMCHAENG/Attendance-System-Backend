@@ -107,7 +107,6 @@ func (h *ConfigHandler) GetAttendanceTime(c *gin.Context) {
 		// ถ้ายังไม่มี Config ให้ส่งค่า Default กลับไป (ตามโจทย์)
 		defaultConfig := entity.ConfigAttendanceTime{
 			AutoCheckout:      true,
-			CutoffTime:        entity.TimePair{Hour: 0, Minute: 0},
 			CheckInTime:       entity.TimePair{Hour: 8, Minute: 30},
 			CheckOutTime:      entity.TimePair{Hour: 16, Minute: 30},
 			CheckInLeaveTime:  entity.TimePair{Hour: 13, Minute: 0},

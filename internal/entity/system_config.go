@@ -54,7 +54,6 @@ type TimePair struct {
 // ConfigAttendanceTime โครงสร้างข้อมูลตั้งค่าเวลาเข้างาน
 type ConfigAttendanceTime struct {
 	AutoCheckout      bool     `json:"auto-checkout"`
-	CutoffTime        TimePair `json:"cutoff-time" binding:"required"`
 	CheckInTime       TimePair `json:"check-in-time" binding:"required"`
 	CheckOutTime      TimePair `json:"check-out-time" binding:"required"`
 	CheckInLeaveTime  TimePair `json:"check-in-leave-time" binding:"required"`
