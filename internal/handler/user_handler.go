@@ -446,6 +446,23 @@ func (h *UserHandler) UpdateUserRoles(c *gin.Context) {
         c.JSON(500, gin.H{"error": "Failed to update roles", "details": err.Error()})
         return
     }
+
+    // 🚩 (2026-09-02) role ถูกฝังอยู่ใน claim ของ access token ด้วย
+    // (middleware/rbac_middleware.go อ่านจาก claim ไม่ได้ query DB)
+    // ถ้าไม่เตะ session เก่าทิ้ง เจ้าตัวจะยังใช้ "สิทธิ์ชุดเดิม" ได้จนกว่า access
+    // token ใบปัจจุบันจะหมดอายุ (15 นาที) — ตอนถอดสิทธิ์นี่คือช่องโหว่ตรงๆ และ
+    // ตอนเพิ่มสิทธิ์ก็ทำให้ผู้ใช้งงว่าทำไมเมนูใหม่ยังไม่มา
+    //
+    // เพิกถอน refresh token ทุกใบของเจ้าตัว -> request ถัดไปที่ token หมดอายุ
+    // จะ refresh ไม่ผ่าน แอปพาไปหน้า login เอง พอล็อกอินใหม่ก็ได้สิทธิ์ชุดใหม่
+    // ครบทั้ง claim และเมนู
+    if err := h.sessions.RevokeAllForUser(id); err != nil {
+        // เตะไม่สำเร็จไม่ใช่เหตุให้ถือว่าการอัปเดต role ล้มเหลว — role เปลี่ยนใน DB
+        // ไปแล้ว ตอบ 500 กลับไปจะทำให้ฝั่งหน้าจอเข้าใจผิดว่าไม่ได้บันทึก
+        // ที่แย่ที่สุดของการปล่อยผ่านคือเจ้าตัวใช้สิทธิ์เดิมต่ออีกไม่เกิน 15 นาที
+        log.Printf("⚠️ UpdateUserRoles: เพิกถอน session ของ %s ไม่สำเร็จ — %v", id, err)
+    }
+
     c.JSON(200, gin.H{"status": "success"})
 }
 // 3. Handler Update Max Leave
