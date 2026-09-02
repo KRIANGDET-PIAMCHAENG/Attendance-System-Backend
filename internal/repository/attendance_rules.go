@@ -259,3 +259,46 @@ func (r *LeaveApprovalRepo) ApproveSignatureRequired(reqID int) bool {
 	}
 	return byType[leaveType].ApproveNeedSignature
 }
+
+// --- สิทธิ์ "ดูข้อมูลบุคลากร" -------------------------------------------------
+
+// 🚩 (2026-09-02) เดิม `checkPermission` ถูกก๊อปไว้เหมือนกันเป๊ะ 3 ที่
+// (PersonnelRepo / LeaveApprovalRepo / AttendanceApprovalRepo) และไม่มีที่ไหน
+// นับ HR เลย -> ฝ่ายบุคคลเปิดข้อมูลของคนที่ไม่ใช่ลูกน้องตัวเองไม่ได้
+// รวมเป็นตัวเดียวตรงนี้ เติมนโยบายทีเดียวมีผลครบทุกเส้น
+//
+// **สิทธิ์ "ดู" กับ "อนุมัติ" แยกกัน** (ดู CLAUDE.md ข้อ 7) — ตัวนี้คือฝั่งดูอย่างเดียว
+// HR ดูได้ทุกคนแต่ **อนุมัติไม่ได้** เพราะ `canApprove` / `CheckApprovalPermission`
+// ยังจำกัด admin กับ role_type=main เหมือนเดิม ไม่ได้แตะ
+
+// HasAdminOrHRRole บอกว่า user คนนี้ถือ role_type admin หรือ hr อยู่มั้ย
+func HasAdminOrHRRole(db *gorm.DB, userID string) bool {
+	var n int64
+	db.Table("user_roles ur").
+		Joins("JOIN role r ON ur.role_id = r.role_id").
+		Where("ur.user_id = ? AND r.role_type IN ?", userID, []string{"admin", "hr"}).
+		Count(&n)
+	return n > 0
+}
+
+// CanViewPersonnel เช็คสิทธิ์ "ดูข้อมูล" ของบุคลากรรายหนึ่ง
+//
+//	ตัวเอง                                    -> ได้
+//	admin / hr                                -> ได้ทุกคน
+//	หัวหน้าที่ผูกไว้ใน subordinate_manager_roles -> ได้เฉพาะลูกน้องตัวเอง
+//	                                             (role_type ไหนก็ได้ ไม่จำกัดแค่ main)
+func CanViewPersonnel(db *gorm.DB, viewerID, targetID string) bool {
+	if viewerID == targetID {
+		return true
+	}
+	if HasAdminOrHRRole(db, viewerID) {
+		return true
+	}
+
+	var n int64
+	db.Table("subordinate_manager_roles smr").
+		Joins("JOIN user_roles mr ON smr.manager_role_id = mr.role_id").
+		Where("mr.user_id = ? AND smr.subordinate_id = ?", viewerID, targetID).
+		Count(&n)
+	return n > 0
+}

@@ -22,22 +22,10 @@ func NewLeaveApprovalRepo(db *gorm.DB) *LeaveApprovalRepo {
 // นโยบาย (ยืนยันแล้ว 2026-08-12): หัวหน้า "ตำแหน่งเพิ่มเติม" (role_type ใดก็ได้ที่ผูกไว้ใน
 // subordinate_manager_roles) ดูข้อมูลลูกน้องได้ทั้งหมด แต่จะอนุมัติ/ปฏิเสธคำขอไม่ได้ (ดู canApprove)
 // — เลยไม่จำกัด role_type ตรงนี้ (เดิมจำกัดแค่ role_type='main' ทำให้หัวหน้าตำแหน่งเพิ่มเติมดูข้อมูลลูกน้องไม่ได้เลย)
+// 🚩 (2026-09-02) ตรรกะย้ายไป `CanViewPersonnel` (attendance_rules.go) — ดูเหตุผล
+// ที่ PersonnelRepo.checkPermission
 func (r *LeaveApprovalRepo) checkPermission(managerID, targetUserID string) bool {
-	if managerID == targetUserID {
-		return true // ดูของตัวเองได้
-	}
-	var adminCount int64
-	r.db.Table("user_roles ur").Joins("JOIN role r ON ur.role_id = r.role_id").
-		Where("ur.user_id = ? AND r.role_type = ?", managerID, "admin").Count(&adminCount)
-	if adminCount > 0 {
-		return true
-	}
-	var subCount int64
-	r.db.Table("subordinate_manager_roles smr").
-		Joins("JOIN user_roles mr ON smr.manager_role_id = mr.role_id").
-		Where("mr.user_id = ? AND smr.subordinate_id = ?", managerID, targetUserID).
-		Count(&subCount)
-	return subCount > 0
+	return CanViewPersonnel(r.db, managerID, targetUserID)
 }
 
 // canApprove เช็คสิทธิ์ก่อนอนุมัติ/ปฏิเสธจริง — ห้าม self-approve เสมอ (แม้เป็น admin)

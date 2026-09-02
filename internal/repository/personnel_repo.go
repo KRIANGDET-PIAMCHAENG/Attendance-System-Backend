@@ -25,28 +25,12 @@ func NewPersonnelRepo(db *gorm.DB) *PersonnelRepo {
 	return &PersonnelRepo{db: db}
 }
 
+// 🚩 (2026-09-02) ตรรกะย้ายไป `CanViewPersonnel` ใน attendance_rules.go แล้ว
+// เดิมฟังก์ชันนี้ถูกก๊อปไว้เหมือนกันเป๊ะอีก 2 ที่ (LeaveApprovalRepo /
+// AttendanceApprovalRepo) และไม่มีที่ไหนนับ HR -> ฝ่ายบุคคลดูข้อมูลของคนที่
+// ไม่ใช่ลูกน้องตัวเองไม่ได้ รวมเป็นตัวเดียวเพื่อให้แก้นโยบายทีเดียวมีผลครบ
 func (r *PersonnelRepo) checkPermission(managerID, targetUserID string) bool {
-
-    // 1. ดูข้อมูลตัวเอง (ผ่าน!)
-    if managerID == targetUserID {
-        return true
-    }
-    
-    // 2. เช็คสิทธิ์ Admin (ผ่าน!)
-    var adminCount int64
-    r.db.Table("user_roles ur").Joins("JOIN role r ON ur.role_id = r.role_id").
-        Where("ur.user_id = ? AND r.role_type = ?", managerID, "admin").Count(&adminCount)
-    if adminCount > 0 { return true }
-
-    // 🌟 3. เช็คสิทธิ์หัวหน้า (แก้ใหม่: ไม่สน role_type แล้ว!)
-    var subCount int64
-    r.db.Table("subordinate_manager_roles smr").
-        Joins("JOIN user_roles mr ON smr.manager_role_id = mr.role_id").
-        // ✂️ หั่น JOIN role r_manager และเงื่อนไข "main" ทิ้งไปเลย!
-        Where("mr.user_id = ? AND smr.subordinate_id = ?", managerID, targetUserID).
-        Count(&subCount)
-        
-    return subCount > 0
+    return CanViewPersonnel(r.db, managerID, targetUserID)
 }
 // 1. Get Pending (ใบลาที่รออนุมัติ และ "ยังไม่เลยกำหนดเวลา")
 func (r *PersonnelRepo) GetPending(managerID, personnelID string) ([]map[string]interface{}, error) {
@@ -250,19 +234,19 @@ func (r *PersonnelRepo) GetDetail(managerID string, reqID int, baseURL string) (
 
 // 5. Get Users (หัวหน้าเห็นเฉพาะลูกน้อง หรือ Admin เห็นทุกคน)
 func (r *PersonnelRepo) GetUsers(managerID string) ([]map[string]interface{}, error) {
-    // เช็คว่าเป็น Admin หรือเปล่า
-    var adminCount int64
-    r.db.Table("user_roles ur").Joins("JOIN role r ON ur.role_id = r.role_id").
-        Where("ur.user_id = ? AND r.role_type = ?", managerID, "admin").Count(&adminCount)
-    isAdmin := adminCount > 0
+    // 🚩 (2026-09-02) เดิมเช็คแค่ admin -> HR เปิดหน้าข้อมูลบุคลากรแล้วเห็นเฉพาะ
+    // คนที่ตัวเองถูกผูกเป็นหัวหน้าไว้ ซึ่งฝ่ายบุคคลส่วนใหญ่ไม่ได้ถูกผูกกับใครเลย
+    // จึงเห็นรายชื่อว่างเปล่า ตอนนี้ HR เห็นครบทุกคนเหมือน admin
+    // (เห็นได้ ≠ อนุมัติได้ — canApprove ยังจำกัด admin/main เหมือนเดิม)
+    seesEveryone := HasAdminOrHRRole(r.db, managerID)
 
     query := r.db.Table("user_info ui").
         Select("ui.user_id, ui.fullname_thai, ui.fullname_eng, ui.picture, ui.role_init, r.role_id, r.role_name, r.role_color").
         Joins("LEFT JOIN user_roles ur ON ui.user_id = ur.user_id").
         Joins("LEFT JOIN role r ON ur.role_id = r.role_id")
 
-    // 🛡️ ถ้าไม่ใช่ Admin ให้ Filter เอามาแค่ "ลูกน้อง"
-    if !isAdmin {
+    // 🛡️ คนที่ไม่ใช่ admin/hr ให้ Filter เอามาแค่ "ลูกน้อง"
+    if !seesEveryone {
         // 🌟 [แก้ตรงนี้] ดึง subordinate_id ตรงๆ จากตาราง subordinate_manager_roles ไม่ต้องไป JOIN user_roles ฝั่งลูกน้องแล้ว
         subQuery := r.db.Table("subordinate_manager_roles smr").
             Select("smr.subordinate_id").
