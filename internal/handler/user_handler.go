@@ -80,10 +80,23 @@ func isAdminCaller(c *gin.Context) bool {
 	return false
 }
 
-// restrictedRoleType เช็คว่า role_type ที่ขอสร้าง/แก้ไข เป็นระดับที่ต้องเป็น admin เท่านั้นถึงจะทำได้
-// (HR สร้าง/assign ได้เฉพาะ role_type ตำแหน่งหลัก/ตำแหน่งเพิ่มเติม เช่น "main" หรือ role_type อื่นที่ไม่ใช่ admin/hr)
+// restrictedRoleType เช็คว่า role_type นี้ต้องเป็น admin เท่านั้นถึงจะแตะได้
+//
+// 🚩 แก้ (2026-09-02) เดิมกัน `hr` ไว้ด้วย — ตามนโยบายใหม่ HR **เพิ่ม/ลบ role hr
+// ให้คนอื่นได้** เหลือแค่ `admin` ที่ HR แตะไม่ได้ทุกกรณี
+// (ตำแหน่งหลัก = main, ตำแหน่งเพิ่มเติม = special ก็อยู่ในขอบเขต HR อยู่แล้ว)
 func restrictedRoleType(roleType string) bool {
-	return roleType == "admin" || roleType == "hr"
+	return roleType == "admin"
+}
+
+// callerID คืน user_id ของคนที่ login อยู่ (จาก JWT)
+func callerID(c *gin.Context) string {
+	if v, ok := c.Get("user_id"); ok {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
 }
 
 func (h *UserHandler) LoginWithGoogle(c *gin.Context) {
@@ -402,6 +415,22 @@ func (h *UserHandler) UpdateUserRoles(c *gin.Context) {
         return
     }
 
+    // 🚩 (2026-09-02) เดิมเส้นนี้ **ไม่ตรวจอะไรเลย** — HR ยิงมาก็ assign role
+    // อะไรให้ใครก็ได้ รวมทั้ง admin และรวมทั้งให้ตัวเอง
+    //
+    // นโยบาย:
+    //   - ห้ามแก้ตำแหน่งของ "ตัวเอง" ทุกกรณี ไม่ว่าจะเป็น admin หรือ HR
+    //     (คนที่มีสิทธิ์แก้ role ไม่ควรยกระดับตัวเองได้)
+    //   - HR มอบ role_type admin ให้ใครไม่ได้ (admin เท่านั้นที่ทำได้)
+    if id == callerID(c) {
+        c.JSON(http.StatusForbidden, gin.H{"error": "แก้ไขตำแหน่งของตัวเองไม่ได้"})
+        return
+    }
+    if !isAdminCaller(c) && h.repo.ContainsRoleType(req.Roles, "admin") {
+        c.JSON(http.StatusForbidden, gin.H{"error": "เฉพาะผู้ดูแลระบบเท่านั้นที่มอบตำแหน่งผู้ดูแลระบบได้"})
+        return
+    }
+
     // 🚩 ส่ง req.Roles (ที่เป็น []string) ไปเลย
     if err := h.repo.UpdateUserRoles(id, req.Roles); err != nil {
         c.JSON(500, gin.H{"error": "Failed to update roles", "details": err.Error()})
@@ -505,16 +534,37 @@ func (h *UserHandler) UpdateRoleWithMembersHandler(c *gin.Context) {
 		return
 	}
 
-	// 1.1 HR แก้ role ให้เป็น admin/hr ไม่ได้ ต้องเป็น admin เท่านั้น
-	if restrictedRoleType(req.Type) && !isAdminCaller(c) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "Only admin can assign admin/hr role type"})
-		return
-	}
-
 	// 2. (Optional) รับ ID จาก URL มาทับใน Body เพื่อความชัวร์
 	idFromURL := c.Param("id")
 	if idFromURL != "" {
 		req.ID = idFromURL
+	}
+
+	// 2.1 HR แก้ role_type admin ไม่ได้ ต้องเป็น admin เท่านั้น
+	//
+	// 🚩 (2026-09-02) เดิมตรวจแค่ `req.Type` (type **ใหม่** ที่ส่งมา) ไม่ได้ดู type
+	// ปัจจุบันของ role นั้น -> HR หยิบ role ที่เป็น admin อยู่ แล้วส่ง type="main"
+	// มาทับ ก็ผ่านได้ เท่ากับแก้ role ระดับ admin ได้ทางอ้อม ตอนนี้ตรวจทั้งสองฝั่ง
+	currentType, _ := h.repo.GetRoleType(req.ID)
+	if (restrictedRoleType(req.Type) || restrictedRoleType(currentType)) && !isAdminCaller(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "เฉพาะผู้ดูแลระบบเท่านั้นที่แก้ไขตำแหน่งผู้ดูแลระบบได้"})
+		return
+	}
+
+	// 2.2 ห้ามเพิ่ม/ถอดตัวเองออกจาก role นี้ — เป็นอีกทางที่แก้ตำแหน่งตัวเองได้
+	// (บล็อกเฉพาะเมื่อ "สมาชิกภาพของตัวเองเปลี่ยน" ยังแก้ชื่อ/สี/สมาชิกคนอื่นได้ปกติ)
+	self := callerID(c)
+	wasMember := h.repo.IsMemberOfRole(self, req.ID)
+	willBeMember := false
+	for _, m := range req.Members {
+		if m.ID == self {
+			willBeMember = true
+			break
+		}
+	}
+	if self != "" && wasMember != willBeMember {
+		c.JSON(http.StatusForbidden, gin.H{"error": "แก้ไขตำแหน่งของตัวเองไม่ได้"})
+		return
 	}
 
 	// 3. เรียก Repository
@@ -546,10 +596,10 @@ func (h *UserHandler) DeleteRoleHandler(c *gin.Context) {
 		return
 	}
 
-	// 🚩 HR ห้ามลบ role_type admin/hr (เหมือนสร้าง/แก้)
+	// 🚩 HR ห้ามลบ role_type admin (เหมือนสร้าง/แก้) — role hr ลบได้แล้วตามนโยบายใหม่
 	roleType, _ := h.repo.GetRoleType(req.ID)
 	if restrictedRoleType(roleType) && !isAdminCaller(c) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "Only admin can delete admin/hr role type"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "เฉพาะผู้ดูแลระบบเท่านั้นที่ลบตำแหน่งผู้ดูแลระบบได้"})
 		return
 	}
 
@@ -579,9 +629,9 @@ func (h *UserHandler) CreateRoleHandler(c *gin.Context) {
 		return
 	}
 
-	// 1.1 HR สร้าง role type admin/hr ไม่ได้ ต้องเป็น admin เท่านั้น
+	// 1.1 HR สร้าง role_type admin ไม่ได้ ต้องเป็น admin เท่านั้น
 	if restrictedRoleType(req.Type) && !isAdminCaller(c) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "Only admin can create admin/hr role type"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "เฉพาะผู้ดูแลระบบเท่านั้นที่สร้างตำแหน่งผู้ดูแลระบบได้"})
 		return
 	}
 

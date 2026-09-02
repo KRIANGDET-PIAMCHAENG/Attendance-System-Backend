@@ -821,3 +821,41 @@ func (r *UserRepo) GetAttendanceFilterRangeHistory(userID string) (map[string]in
 		"end":   end.Format("2006-01-02T15:04:05.000Z"),
 	}, nil
 }
+// --- ตัวช่วยสำหรับกฎการมอบ/ถอดตำแหน่ง (2026-09-02) ---------------------------
+
+// RoleTypesOf คืน role_type ของ role ที่ระบุ (ใช้ตรวจว่าในชุดที่ขอมี admin ปนมั้ย)
+func (r *UserRepo) RoleTypesOf(roleIDs []string) ([]string, error) {
+	if len(roleIDs) == 0 {
+		return nil, nil
+	}
+	var types []string
+	err := r.db.Table("role").
+		Where("role_id IN ?", roleIDs).
+		Pluck("role_type", &types).Error
+	return types, err
+}
+
+// ContainsRoleType บอกว่าในชุด role ที่ระบุมี role_type ที่มองหาอยู่มั้ย
+func (r *UserRepo) ContainsRoleType(roleIDs []string, roleType string) bool {
+	types, err := r.RoleTypesOf(roleIDs)
+	if err != nil {
+		// อ่านไม่ได้ = ตอบว่า "มี" เพื่อให้ฝั่งเรียกปฏิเสธไว้ก่อน
+		// (เป็น guard ด้านความปลอดภัย ล้มเหลวแบบปลอดภัยดีกว่าปล่อยผ่าน)
+		return true
+	}
+	for _, t := range types {
+		if t == roleType {
+			return true
+		}
+	}
+	return false
+}
+
+// IsMemberOfRole บอกว่า user คนนี้ถือ role นี้อยู่แล้วมั้ย
+func (r *UserRepo) IsMemberOfRole(userID, roleID string) bool {
+	var n int64
+	r.db.Table("user_roles").
+		Where("user_id = ? AND role_id = ?", userID, roleID).
+		Count(&n)
+	return n > 0
+}
