@@ -859,3 +859,13 @@ func (r *UserRepo) IsMemberOfRole(userID, roleID string) bool {
 		Count(&n)
 	return n > 0
 }
+
+// UserHasRoleType บอกว่า user คนนี้ถือ role_type ที่ระบุอยู่มั้ย
+func (r *UserRepo) UserHasRoleType(userID, roleType string) bool {
+	var n int64
+	r.db.Table("user_roles ur").
+		Joins("JOIN role r ON ur.role_id = r.role_id").
+		Where("ur.user_id = ? AND r.role_type = ?", userID, roleType).
+		Count(&n)
+	return n > 0
+}

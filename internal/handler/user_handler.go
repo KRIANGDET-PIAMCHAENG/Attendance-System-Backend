@@ -426,9 +426,19 @@ func (h *UserHandler) UpdateUserRoles(c *gin.Context) {
         c.JSON(http.StatusForbidden, gin.H{"error": "แก้ไขตำแหน่งของตัวเองไม่ได้"})
         return
     }
-    if !isAdminCaller(c) && h.repo.ContainsRoleType(req.Roles, "admin") {
-        c.JSON(http.StatusForbidden, gin.H{"error": "เฉพาะผู้ดูแลระบบเท่านั้นที่มอบตำแหน่งผู้ดูแลระบบได้"})
-        return
+    if !isAdminCaller(c) {
+        // มอบ admin ให้ใครไม่ได้
+        if h.repo.ContainsRoleType(req.Roles, "admin") {
+            c.JSON(http.StatusForbidden, gin.H{"error": "เฉพาะผู้ดูแลระบบเท่านั้นที่มอบตำแหน่งผู้ดูแลระบบได้"})
+            return
+        }
+        // ...และ **ถอด** ของคนที่เป็น admin อยู่ก็ไม่ได้
+        // เช็คแค่ชุดใหม่อย่างเดียวไม่พอ เพราะชุดใหม่ที่ "ไม่มี admin" คือการปลด
+        // admin ออกพอดี -> HR จะปลดผู้ดูแลระบบทิ้งได้หมดทั้งระบบ
+        if h.repo.UserHasRoleType(id, "admin") {
+            c.JSON(http.StatusForbidden, gin.H{"error": "เฉพาะผู้ดูแลระบบเท่านั้นที่แก้ไขตำแหน่งของผู้ดูแลระบบได้"})
+            return
+        }
     }
 
     // 🚩 ส่ง req.Roles (ที่เป็น []string) ไปเลย
