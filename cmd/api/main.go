@@ -51,9 +51,12 @@ func main() {
 	configRepo := repository.NewConfigRepo(db)
 	configHdl := handler.NewConfigHandler(configRepo)
 
-	leaveHdl := handler.NewLeaveHandler(userRepo)
+	// ประกาศไว้ก่อน เพราะ handler ของคำขอลา/คำขอแก้เวลาต้องใช้สร้างแจ้งเตือนถึงหัวหน้า
+	notificationRepo := repository.NewNotificationRepo(db)
 
-	attendanceReqHdl := handler.NewAttendanceReqHandler(userRepo)
+	leaveHdl := handler.NewLeaveHandler(userRepo, notificationRepo)
+
+	attendanceReqHdl := handler.NewAttendanceReqHandler(userRepo, notificationRepo)
 
 	// 🌟 [NEW] 3.1 ประกาศ HolidayRepo สำหรับจัดการวันหยุด
 	holidayRepo := repository.NewHolidayRepo(db)
@@ -63,9 +66,7 @@ func main() {
 
 	statHdl := handler.NewStatHandler(personnelRepo)
 
-	// ประกาศ Notification
-    notificationRepo := repository.NewNotificationRepo(db)
-    notificationHdl := handler.NewNotificationHandler(notificationRepo)
+	notificationHdl := handler.NewNotificationHandler(notificationRepo)
 
 	leaveAppvRepo := repository.NewLeaveApprovalRepo(db)
     leaveAppvHdl := handler.NewLeaveApprovalHandler(leaveAppvRepo, notificationRepo)
@@ -217,8 +218,17 @@ func main() {
             notifGroup.PATCH("/:id/read", notificationHdl.MarkAsRead)
             notifGroup.PATCH("/read-all", notificationHdl.MarkAllAsRead)
             notifGroup.GET("/unread-count", notificationHdl.GetUnreadCount)
-            notifGroup.POST("/send-request", notificationHdl.SendRequestNotification)
-            notifGroup.POST("/send-response", notificationHdl.SendResponseNotification)
+            // 🚩 (2026-09-03) ลบ POST /send-request กับ /send-response ทิ้ง
+            //
+            // สองเส้นนี้รับ type/requestNumber/status จาก body ตรงๆ โดยไม่ตรวจว่า
+            // คนยิงเกี่ยวอะไรกับคำขอใบนั้น = ผู้ใช้ที่ล็อกอินคนไหนก็ปลอมแจ้งเตือน
+            // "คำขอของคุณถูกอนุมัติโดย X" ส่งหาใครก็ได้
+            //
+            // และไม่จำเป็นอีกแล้ว: ตอนนี้ server สร้างแจ้งเตือนเองทั้งสองทาง
+            //   - ถึงหัวหน้า  -> CreateLeaveRequest / CreateTimeRequest (+ resend)
+            //   - ถึงพนักงาน -> LeaveApprovalHandler / AttendanceApprovalHandler
+            // เดิมฝั่งพนักงานถูกสร้างสองที่พร้อมกัน (server + แอปยิงซ้ำ) จึงได้
+            // แจ้งเตือนซ้ำทุกครั้งที่อนุมัติ
         }
 
 		leaveAppv := api.Group("/leave-approval")

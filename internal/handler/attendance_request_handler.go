@@ -2,6 +2,7 @@ package handler
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,10 +16,14 @@ import (
 
 type AttendanceReqHandler struct {
 	repo *repository.UserRepo // ใช้ UserRepo ตามโครงสร้างเดิมของคุณ
+
+	// 🚩 (2026-09-03) เหตุผลเดียวกับ LeaveHandler — แจ้งเตือนถึงหัวหน้าเคยพึ่ง
+	// ให้แอปยิง /api/notifications/send-request เอง ซึ่งหายได้ถ้าแอปตายกลางทาง
+	notifRepo *repository.NotificationRepo
 }
 
-func NewAttendanceReqHandler(repo *repository.UserRepo) *AttendanceReqHandler {
-	return &AttendanceReqHandler{repo: repo}
+func NewAttendanceReqHandler(repo *repository.UserRepo, notifRepo *repository.NotificationRepo) *AttendanceReqHandler {
+	return &AttendanceReqHandler{repo: repo, notifRepo: notifRepo}
 }
 
 // 1. Create Request
@@ -114,6 +119,11 @@ func (h *AttendanceReqHandler) CreateTimeRequest(c *gin.Context) {
 	}
 
 	reqIDStr := fmt.Sprintf("REQ%012d", req.ID)
+
+	// แจ้งหัวหน้าว่ามีคำขอรออนุมัติ — พลาดก็ไม่ล้มคำขอที่บันทึกไปแล้ว
+	if err := h.notifRepo.CreateRequestNotification("APPROVER_ATTENDANCE", reqIDStr); err != nil {
+		log.Printf("⚠️ CreateTimeRequest: แจ้งเตือนหัวหน้าไม่สำเร็จ (%s) — %v", reqIDStr, err)
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "success",
@@ -351,6 +361,11 @@ func (h *AttendanceReqHandler) ResendAttendanceRequest(c *gin.Context) {
 	if err := h.repo.ResendAttendanceRequest(userID, reqID, remark, oldFiles, signaturePath, newAttachments); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
+	}
+
+	// คำขอกลับไปเป็น pending แล้ว หัวหน้าต้องรู้อีกรอบ
+	if err := h.notifRepo.CreateRequestNotification("APPROVER_ATTENDANCE", fmt.Sprintf("REQ%012d", reqID)); err != nil {
+		log.Printf("⚠️ ResendAttendanceRequest: แจ้งเตือนหัวหน้าไม่สำเร็จ (REQ%012d) — %v", reqID, err)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "ส่งคำขอใหม่อีกครั้งสำเร็จ"})

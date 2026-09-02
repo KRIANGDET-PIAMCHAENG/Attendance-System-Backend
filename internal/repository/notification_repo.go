@@ -33,62 +33,49 @@ type Notification struct {
 }
 
 // 1. GET /notifications
+//
+// 🚩 (2026-09-03) เอาการกรองรายการซ้ำตอนอ่านออกแล้ว
+//
+// เดิมที่นี่ dedupe ด้วยคีย์ (เลขคำขอ + สถานะ + หัวข้อ) เพื่อกลบอาการที่แจ้งเตือน
+// ถูกเขียนลง DB สองแถวต่อการอนุมัติหนึ่งครั้ง (server สร้างเอง + แอปยิง
+// /send-response ซ้ำ) พอตัดต้นเหตุทิ้งแล้วก็ไม่ต้องมีตัวกลบอีก
+//
+// การกรองตอนอ่านมีผลข้างเคียงด้วย: GetUnreadCount นับจากแถวดิบ เลขบน badge
+// จึงไม่มีวันตรงกับจำนวนรายการที่ผู้ใช้เห็น
 func (r *NotificationRepo) GetNotifications(userID string) ([]map[string]interface{}, error) {
-	var notifs []Notification // ใช้ Struct Notification ของลูกพี่ได้เลย
+	var notifs []Notification
 	r.db.Table("notifications").Where("user_id = ?", userID).Order("created_at DESC").Scan(&notifs)
 
-	var results []map[string]interface{}
-	
-	// 🌟 [เพิ่ม] Map สำหรับดักเก็บตัวที่เคยโชว์ไปแล้ว จะได้ไม่ส่งซ้ำ
-	seen := make(map[string]bool) 
-
+	results := make([]map[string]interface{}, 0, len(notifs))
 	for _, n := range notifs {
-		// 🌟 สร้าง Key เช็คความซ้ำ (เอา เลขคำขอ + สถานะ + หัวข้อ มารวมกัน)
-		// เช่น "REQ000000000001_REJECTED_คำขอเวลาเข้า-ออกงานถูกปฏิเสธ"
-		uniqueKey := fmt.Sprintf("%s_%s_%s", n.RequestNumber, n.Status, n.Title)
-
-		// ถ้ายังไม่เคยเจอ Key นี้ใน Map ให้เอาใส่ results
-		if !seen[uniqueKey] {
-			seen[uniqueKey] = true // จดไว้ว่าเคยเจอแล้วนะ
-			
-			results = append(results, map[string]interface{}{
-				"id":            n.ID,
-				"title":         n.Title,
-				"message":       n.Message,
-				"isRead":        n.IsRead,
-				"type":          n.Type,
-				"status":        n.Status,
-				"requestNumber": n.RequestNumber,
-				"createdAt":     n.CreatedAt.Format(time.RFC3339),
-			})
-		}
-	}
-	
-	if len(results) == 0 {
-		return []map[string]interface{}{}, nil
+		results = append(results, map[string]interface{}{
+			"id":            n.ID,
+			"title":         n.Title,
+			"message":       n.Message,
+			"isRead":        n.IsRead,
+			"type":          n.Type,
+			"status":        n.Status,
+			"requestNumber": n.RequestNumber,
+			"createdAt":     n.CreatedAt.Format(time.RFC3339),
+		})
 	}
 	return results, nil
 }
 
 // 2. PATCH /notifications/{id}/read
 //
-// 🚩 แก้ (2026-08-22): GetNotifications กรองรายการซ้ำ (เลขคำขอ+สถานะ+หัวข้อเดียวกัน)
-// ให้เหลือแถวเดียว แต่เดิม MarkAsRead อัปเดตแค่ id ที่ส่งมา -> "ฝาแฝด" ที่ถูกซ่อนไว้
-// ยังค้างเป็น unread ใน DB ตลอดไป ทำให้ยอด unread ที่นับจาก DB ไม่ตรงกับที่ผู้ใช้เห็น
-// ตอนนี้มาร์กทุกแถวที่เป็นกลุ่มเดียวกันพร้อมกัน
+// 🚩 (2026-09-03) เดิมมาร์กทุกแถวที่เป็น "ฝาแฝด" (เลขคำขอ+สถานะ+หัวข้อเดียวกัน)
+// พร้อมกัน เพราะ GetNotifications ซ่อนฝาแฝดไว้ ถ้ามาร์กแค่ id เดียวตัวที่ถูกซ่อน
+// จะค้าง unread ตลอดไป — ตอนนี้ไม่มีฝาแฝดให้ตามเก็บแล้ว จึงมาร์กเฉพาะใบที่กด
 func (r *NotificationRepo) MarkAsRead(userID, notifID string) error {
-	var target Notification
-	if err := r.db.Table("notifications").
-		Where("id = ? AND user_id = ?", notifID, userID).First(&target).Error; err != nil {
-		return errors.New("not found")
-	}
-
 	res := r.db.Table("notifications").
-		Where("user_id = ? AND request_number = ? AND status = ? AND title = ?",
-			userID, target.RequestNumber, target.Status, target.Title).
+		Where("id = ? AND user_id = ?", notifID, userID).
 		Update("is_read", true)
 	if res.Error != nil {
 		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return errors.New("not found")
 	}
 	return nil
 }

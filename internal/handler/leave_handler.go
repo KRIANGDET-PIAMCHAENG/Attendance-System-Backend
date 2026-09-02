@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"log"
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -15,10 +16,16 @@ import (
 
 type LeaveHandler struct {
 	repo *repository.UserRepo
+
+	// 🚩 (2026-09-03) แจ้งเตือนถึงหัวหน้าถูกสร้างจากฝั่งแอปอย่างเดียวมาตลอด
+	// (แอปยิง POST /api/notifications/send-request เองหลังสร้างคำขอสำเร็จ)
+	// ถ้าแอปถูกปิด/เน็ตหลุดตรงจังหวะนั้น คำขอเข้าระบบแล้วแต่หัวหน้าไม่มีวันรู้
+	// ตอนนี้ server เป็นคนสร้างเองในทรานแซกชันเดียวกับการรับคำขอ
+	notifRepo *repository.NotificationRepo
 }
 
-func NewLeaveHandler(repo *repository.UserRepo) *LeaveHandler {
-	return &LeaveHandler{repo: repo}
+func NewLeaveHandler(repo *repository.UserRepo, notifRepo *repository.NotificationRepo) *LeaveHandler {
+	return &LeaveHandler{repo: repo, notifRepo: notifRepo}
 }
 
 func (h *LeaveHandler) CreateLeaveRequest(c *gin.Context) {
@@ -140,9 +147,16 @@ func (h *LeaveHandler) CreateLeaveRequest(c *gin.Context) {
 		}
 	}
 
+	reqID := fmt.Sprintf("LEV%012d", leaveID)
+
+	// แจ้งหัวหน้าว่ามีคำขอรออนุมัติ — พลาดก็ไม่ล้มคำขอที่บันทึกไปแล้ว
+	if err := h.notifRepo.CreateRequestNotification("APPROVER_LEAVE", reqID); err != nil {
+		log.Printf("⚠️ CreateLeaveRequest: แจ้งเตือนหัวหน้าไม่สำเร็จ (%s) — %v", reqID, err)
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		// ใช้ fmt.Sprintf เพื่อเติม LEV และ 0 ให้ครบ 12 หลักตามสเปคเป๊ะๆ
-		"request-id": fmt.Sprintf("LEV%012d", leaveID),
+		"request-id": reqID,
 	})
 }
 
@@ -528,6 +542,11 @@ func (h *LeaveHandler) ResendLeaveRequest(c *gin.Context) {
 	if err := h.repo.ResendLeaveRequest(userID, leaveID, remark, oldFiles, signaturePath, newAttachments); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "ไม่สามารถอัปเดตข้อมูลใบลาได้", "details": err.Error()})
 		return
+	}
+
+	// ใบกลับไปเป็น pending แล้ว หัวหน้าต้องรู้อีกรอบ
+	if err := h.notifRepo.CreateRequestNotification("APPROVER_LEAVE", reqIDStr); err != nil {
+		log.Printf("⚠️ ResendLeaveRequest: แจ้งเตือนหัวหน้าไม่สำเร็จ (%s) — %v", reqIDStr, err)
 	}
 
 	// ส่ง 200 OK กลับไป
