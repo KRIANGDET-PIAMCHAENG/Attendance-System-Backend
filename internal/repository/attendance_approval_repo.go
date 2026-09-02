@@ -147,6 +147,7 @@ func (r *AttendanceApprovalRepo) GetRequestDetail(managerID string, reqID int, b
         EndTime   string    `gorm:"column:end_time"`
         Remark    string    `gorm:"column:remark"`
         Status    string    `gorm:"column:status"`
+        CreatedAt time.Time `gorm:"column:created_at"`
     }
     if err := r.db.Table("attendance_requests ar").
         Select("ar.*, ui.fullname_thai, ui.role_init, ui.picture").
@@ -205,6 +206,10 @@ func (r *AttendanceApprovalRepo) GetRequestDetail(managerID string, reqID int, b
             "time-start":     req.StartTime,
             "time-end":       req.EndTime,
             "remark":         req.Remark,
+            // 🚩 (2026-09-02) เดิมอ่าน created_at ขึ้นมาแล้วแต่ไม่ได้ส่งกลับ ทำให้หน้า
+            // รายละเอียดโชว์ได้แค่ "เวลาที่อนุมัติ" ไม่รู้ว่าคำขอถูกยื่นตั้งแต่เมื่อไหร่
+            // (ฝั่งใบลาส่ง request-date อยู่แล้ว — ทำให้เท่ากัน)
+            "request-date":   req.CreatedAt.Format("2006-01-02T15:04:05"),
             "evidence-files": files,
         },
         "approve-detail": map[string]interface{}{
